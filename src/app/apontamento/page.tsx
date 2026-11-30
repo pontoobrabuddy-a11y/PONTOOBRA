@@ -76,8 +76,23 @@ function numberToExtenso(num: number): string {
 export type DocType = "advertencia" | "suspensao";
 export type ReasonType = "falta" | "celular" | "atraso" | "insubordinacao" | "outro";
 
+const FALTA_AVISADA_TAG = "Falta avisada (Sem advertência)";
+
+function isExcusedAbsenceObs(obs?: string): boolean {
+  if (!obs) return false;
+  const lower = obs.toLowerCase();
+  return (
+    lower.includes("falta avisada") ||
+    lower.includes("sem advertência") ||
+    lower.includes("sem advertencia") ||
+    lower.includes("avisou que iria faltar") ||
+    lower.includes("isento de advertência") ||
+    lower.includes("isento de advertencia")
+  );
+}
+
 interface DisciplinarySuggestion {
-  level: "none" | "advertencia" | "suspensao_1d" | "suspensao_3d" | "history_adv" | "history_susp1" | "history_susp3" | "serving_suspension";
+  level: "none" | "excused_absence" | "advertencia" | "suspensao_1d" | "suspensao_3d" | "history_adv" | "history_susp1" | "history_susp3" | "serving_suspension";
   badgeText: string;
   subText?: string;
   actionLabel: string;
@@ -103,6 +118,7 @@ export default function ApontamentoPage() {
   const [obsDialogOpen, setObsDialogOpen] = useState(false);
   const [activeEmpId, setActiveEmpId] = useState<string | null>(null);
   const [tempObs, setTempObs] = useState("");
+  const [tempExcusedWarning, setTempExcusedWarning] = useState(false);
   const [zoomedPhotoId, setZoomedPhotoId] = useState<string | null>(null);
 
   // Disciplinary Generator Modal State (Advertência & Suspensão)
@@ -210,7 +226,10 @@ export default function ApontamentoPage() {
       if (!rec) continue;
       const obsLower = (rec.observation || "").toLowerCase();
 
-      if (obsLower.includes("advertência") || obsLower.includes("advertencia")) {
+      if (
+        (obsLower.includes("advertência") || obsLower.includes("advertencia")) &&
+        !isExcusedAbsenceObs(rec.observation)
+      ) {
         hasReceivedAdvertencia = true;
         lastAdvertenciaDate = dStr;
       }
@@ -222,7 +241,7 @@ export default function ApontamentoPage() {
           lastSuspensao1dDate = dStr;
         }
       }
-      if (rec.status === "absence" && dStr >= CYCLE_START) {
+      if (rec.status === "absence" && dStr >= CYCLE_START && !isExcusedAbsenceObs(rec.observation)) {
         priorUnjustifiedAbsences.push(dStr);
       }
     }
@@ -261,6 +280,21 @@ export default function ApontamentoPage() {
 
     // Case B: Employee is marked with FALTA (unjustified absence) TODAY (`date`)
     if (todayRec.status === "absence") {
+      if (isExcusedAbsenceObs(todayRec.observation)) {
+        return {
+          level: "excused_absence",
+          badgeText: "🤝 Falta Avisada (Sem Advertência)",
+          subText: "Desconta o dia, mas não gera advertência/suspensão",
+          actionLabel: "Remover Isenção",
+          badgeClass: "bg-teal-50 text-teal-800 border-teal-300 dark:bg-teal-950/40 dark:text-teal-300 dark:border-teal-800",
+          suggestedDocType: "advertencia",
+          suggestedDuration: 1,
+          faltaDate: date,
+          emissionDate: date,
+          suspensionStartDate: date,
+        };
+      }
+
       const nextWorkDay = getNextWorkDayIso(date);
       if (effectivePriorStage === 0) {
         return {
@@ -752,14 +786,62 @@ export default function ApontamentoPage() {
 
   const openObsDialog = (empId: string) => {
     setActiveEmpId(empId);
-    setTempObs(currentAttendance[empId]?.observation || "");
+    const rawObs = currentAttendance[empId]?.observation || "";
+    const excused = isExcusedAbsenceObs(rawObs);
+    setTempExcusedWarning(excused);
+    setTempObs(rawObs);
     setObsDialogOpen(true);
+  };
+
+  const handleToggleTempExcused = () => {
+    const nextExcused = !tempExcusedWarning;
+    setTempExcusedWarning(nextExcused);
+    if (nextExcused) {
+      if (!isExcusedAbsenceObs(tempObs)) {
+        setTempObs(tempObs.trim() ? `${FALTA_AVISADA_TAG} - ${tempObs.trim()}` : FALTA_AVISADA_TAG);
+      }
+    } else {
+      const cleaned = tempObs
+        .replace(/Falta avisada \(Sem advertência\)\s*[-|:]?\s*/gi, "")
+        .replace(/Falta avisada\s*[-|:]?\s*/gi, "")
+        .replace(/Sem advertência\s*[-|:]?\s*/gi, "")
+        .trim();
+      setTempObs(cleaned);
+    }
+  };
+
+  const handleToggleQuickExcusedOnRow = async (empId: string, targetFaltaDate: string) => {
+    const rec = getMergedRecord(empId, targetFaltaDate) || { status: "absence" as Status };
+    const currentlyExcused = isExcusedAbsenceObs(rec.observation);
+    let newObs = rec.observation || "";
+    if (currentlyExcused) {
+      newObs = newObs
+        .replace(/Falta avisada \(Sem advertência\)\s*[-|:]?\s*/gi, "")
+        .replace(/Falta avisada\s*[-|:]?\s*/gi, "")
+        .replace(/Sem advertência\s*[-|:]?\s*/gi, "")
+        .trim();
+    } else {
+      newObs = newObs.trim() ? `${FALTA_AVISADA_TAG} - ${newObs.trim()}` : FALTA_AVISADA_TAG;
+    }
+    const updatedRec: AttendanceRecord = {
+      ...rec,
+      status: rec.status || "absence",
+      observation: newObs || undefined,
+    };
+    setDraftAttendance(targetFaltaDate, { [empId]: updatedRec });
+    if (targetFaltaDate !== date) {
+      await saveAttendance(targetFaltaDate, { [empId]: updatedRec });
+    }
   };
 
   const saveObservation = () => {
     if (activeEmpId) {
+      let finalObs = tempObs.trim();
+      if (tempExcusedWarning && !isExcusedAbsenceObs(finalObs)) {
+        finalObs = finalObs ? `${FALTA_AVISADA_TAG} - ${finalObs}` : FALTA_AVISADA_TAG;
+      }
       setDraftAttendance(date, {
-        [activeEmpId]: { ...(currentAttendance[activeEmpId] || { status: null }), observation: tempObs }
+        [activeEmpId]: { ...(currentAttendance[activeEmpId] || { status: null }), observation: finalObs }
       });
     }
     setObsDialogOpen(false);
@@ -955,26 +1037,53 @@ export default function ApontamentoPage() {
                             <span className="text-[10px] opacity-85">{suggestion.subText}</span>
                           )}
                         </div>
-                        <Button
-                          type="button"
-                          size="sm"
-                          variant={isAlertSuggestion ? "default" : "outline"}
-                          onClick={() => openDisciplinaryModal(employee, suggestion)}
-                          className={cn(
-                            "h-6 px-2 text-[11px] font-semibold gap-1 shrink-0",
-                            suggestion.level === "advertencia"
-                              ? "bg-amber-600 hover:bg-amber-700 text-white border-amber-700"
-                              : suggestion.level === "suspensao_1d"
-                              ? "bg-red-600 hover:bg-red-700 text-white border-red-700"
-                              : suggestion.level === "suspensao_3d"
-                              ? "bg-purple-700 hover:bg-purple-800 text-white border-purple-800"
-                              : "h-6 px-2 text-[11px]"
-                          )}
-                          title="Abrir Gerador de Advertência / Suspensão em PDF com folha de assinatura"
-                        >
-                          <FileText className="w-3 h-3" />
-                          {suggestion.actionLabel}
-                        </Button>
+                        {suggestion.level === "excused_absence" ? (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            onClick={() => handleToggleQuickExcusedOnRow(employee.id, suggestion.faltaDate)}
+                            className="h-6 px-2 text-[11px] font-semibold border-teal-400 text-teal-800 hover:bg-teal-100 dark:text-teal-200"
+                            title="Voltar a cobrar Advertência/Suspensão nesta falta"
+                          >
+                            Remover Isenção
+                          </Button>
+                        ) : (
+                          <div className="flex items-center gap-1">
+                            {isAlertSuggestion && (
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                onClick={() => handleToggleQuickExcusedOnRow(employee.id, suggestion.faltaDate)}
+                                className="h-6 px-2 text-[10px] font-semibold bg-white/90 hover:bg-teal-50 text-teal-700 border-teal-300 shrink-0"
+                                title="Funcionário avisou que iria faltar: manter Falta (vermelha), mas NÃO aplicar advertência/suspensão"
+                              >
+                                🤝 Avisou (Sem Adv.)
+                              </Button>
+                            )}
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant={isAlertSuggestion ? "default" : "outline"}
+                              onClick={() => openDisciplinaryModal(employee, suggestion)}
+                              className={cn(
+                                "h-6 px-2 text-[11px] font-semibold gap-1 shrink-0",
+                                suggestion.level === "advertencia"
+                                  ? "bg-amber-600 hover:bg-amber-700 text-white border-amber-700"
+                                  : suggestion.level === "suspensao_1d"
+                                  ? "bg-red-600 hover:bg-red-700 text-white border-red-700"
+                                  : suggestion.level === "suspensao_3d"
+                                  ? "bg-purple-700 hover:bg-purple-800 text-white border-purple-800"
+                                  : "h-6 px-2 text-[11px]"
+                              )}
+                              title="Abrir Gerador de Advertência / Suspensão em PDF com folha de assinatura"
+                            >
+                              <FileText className="w-3 h-3" />
+                              {suggestion.actionLabel}
+                            </Button>
+                          </div>
+                        )}
                       </div>
 
                       {/* Botão Descontar DSR */}
@@ -1061,7 +1170,43 @@ export default function ApontamentoPage() {
             </CardDescription>
           </DialogHeader>
           <div className="grid gap-4 py-4">
+            {/* Opção de Falta Avisada (Isenta de Advertência/Suspensão, mantendo Falta vermelha) */}
+            <div
+              onClick={handleToggleTempExcused}
+              className={cn(
+                "flex items-start gap-2.5 p-3 rounded-lg border cursor-pointer transition-all select-none",
+                tempExcusedWarning
+                  ? "bg-teal-50 border-teal-400 text-teal-900 dark:bg-teal-950/40 dark:border-teal-700 dark:text-teal-200"
+                  : "bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100 dark:bg-slate-900 dark:border-slate-800 dark:text-slate-300"
+              )}
+            >
+              <input
+                type="checkbox"
+                checked={tempExcusedWarning}
+                onChange={() => {}}
+                className="mt-0.5 h-4 w-4 rounded border-teal-500 text-teal-600 pointer-events-none"
+              />
+              <div className="flex-1 text-xs leading-snug">
+                <div className="font-bold flex items-center gap-1.5">
+                  🤝 Falta avisada (Não aplicar Advertência / Suspensão)
+                </div>
+                <p className="text-[11px] opacity-80 mt-0.5">
+                  Continua como <strong>Falta (vermelha)</strong> para desconto da diária, mas informa ao sistema que o colaborador avisou previamente e <strong>não deve receber advertência</strong>.
+                </p>
+              </div>
+            </div>
+
             <div className="flex flex-wrap gap-2 mb-2">
+              <Badge
+                variant="outline"
+                className="cursor-pointer bg-teal-50 hover:bg-teal-100 border-teal-300 text-teal-800"
+                onClick={() => {
+                  setTempExcusedWarning(true);
+                  setTempObs(FALTA_AVISADA_TAG);
+                }}
+              >
+                🤝 Faltou mas avisou (Sem advertência)
+              </Badge>
               <Badge variant="outline" className="cursor-pointer hover:bg-slate-100" onClick={() => setTempObs("Saiu no almoço e voltou")}>Saiu no almoço e voltou</Badge>
               <Badge variant="outline" className="cursor-pointer hover:bg-slate-100" onClick={() => setTempObs("Saiu no almoço (não voltou)")}>Saiu no almoço (não voltou)</Badge>
               <Badge variant="outline" className="cursor-pointer hover:bg-slate-100" onClick={() => setTempObs("Chegou atrasado")}>Chegou atrasado</Badge>

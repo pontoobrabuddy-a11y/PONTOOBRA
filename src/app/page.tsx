@@ -21,7 +21,11 @@ export default function Dashboard() {
   }
   const todayAttendance = attendance[displayDate] || {};
 
-  const activeEmployees = employees.filter(e => e.status === "ativo");
+  const activeEmployees = employees.filter(e => {
+    if (e.status === "inativo") return false;
+    if (e.admission_date && e.admission_date.slice(0, 10) > displayDate) return false;
+    return true;
+  });
   const totalActive = activeEmployees.length;
 
   let present = 0;

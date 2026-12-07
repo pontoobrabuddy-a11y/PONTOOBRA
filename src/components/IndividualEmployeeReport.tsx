@@ -285,9 +285,12 @@ export function IndividualEmployeeReport({
     text += `\n📈 *INDICADORES DO PERÍODO:*\n`;
     text += `✅ Presenças: ${evaluation.totalPresencesWeighted.toString().replace(".", ",")}\n`;
     text += `❌ Faltas Totais: ${evaluation.absencesTotal.toString().replace(".", ",")} (${evaluation.absencesUnexcused} s/ aviso | ${evaluation.absencesExcused} avisadas)\n`;
-    text += `🟡 Faltas Justificadas: ${evaluation.justifiedAbsences}\n`;
+    text += `🏥 Atestados (FJ): ${evaluation.justifiedAbsences}${evaluation.justifiedAbsences > 0 ? ` (${evaluation.monFriJustifiedRatio}% em Seg/Sex)` : ""}\n`;
     text += `⚠️ Descontos DSR: ${evaluation.dsrCount}\n`;
     text += `📋 Advertências: ${evaluation.warningsCount} | ⛔ Suspensões: ${evaluation.suspensions}\n`;
+    if (evaluation.justifiedAlertText) {
+      text += `\n🚨 *RASTREAMENTO DE ATESTADOS:* ${evaluation.justifiedAlertText}\n`;
+    }
 
     if (fieldEval.managerNotes.trim()) {
       text += `\n💬 *Parecer do Gestor:* ${fieldEval.managerNotes.trim()}\n`;
@@ -400,6 +403,18 @@ export function IndividualEmployeeReport({
             .join("");
 
     const insightsHtml = evaluation.insights.map((ins) => `<li>${ins}</li>`).join("");
+
+    const atestadoAlertPdfHtml =
+      evaluation.justifiedAbsences > 0
+        ? `
+      <div class="section">
+        <div class="section-title" style="background:${evaluation.justifiedAlertLevel === "alto" ? "#b91c1c" : "#b45309"}">RASTREAMENTO DE ATESTADOS MÉDICOS (FJ) — ${evaluation.justifiedAbsences} NO PERÍODO</div>
+        <div class="insights-box" style="border-left-color:${evaluation.justifiedAlertLevel === "alto" ? "#dc2626" : "#d97706"}; background:${evaluation.justifiedAlertLevel === "alto" ? "#fef2f2" : "#fffbeb"}">
+          <div><strong>Resumo de Atestados:</strong> ${evaluation.justifiedAbsences} dia(s) (média ${evaluation.avgJustifiedPerMonth.toFixed(1).replace(".", ",")}/mês) &nbsp;|&nbsp; <strong>Seg/Sex:</strong> ${evaluation.monFriJustifiedRatio}% &nbsp;|&nbsp; Seg: ${evaluation.weekdayJustified.Seg} • Ter: ${evaluation.weekdayJustified.Ter} • Qua: ${evaluation.weekdayJustified.Qua} • Qui: ${evaluation.weekdayJustified.Qui} • Sex: ${evaluation.weekdayJustified.Sex}</div>
+          ${evaluation.justifiedAlertText ? `<div style="margin-top:4px; color:#b91c1c; font-weight:700;">⚠️ ${evaluation.justifiedAlertText}</div>` : ""}
+        </div>
+      </div>`
+        : "";
 
     const html = `<!DOCTYPE html>
 <html lang="pt-BR">
@@ -561,6 +576,8 @@ export function IndividualEmployeeReport({
         <ul>${insightsHtml}</ul>
       </div>
     </div>
+
+    ${atestadoAlertPdfHtml}
 
     ${monthlyHtml}
 
@@ -862,13 +879,17 @@ export function IndividualEmployeeReport({
           </CardContent>
         </Card>
 
-        <Card className="shadow-xs">
+        <Card className={`shadow-xs ${evaluation.justifiedAlertLevel === "alto" ? "border-red-300 bg-red-50/40 dark:border-red-900 dark:bg-red-950/20" : evaluation.justifiedAlertLevel === "atencao" ? "border-amber-300 bg-amber-50/40 dark:border-amber-900" : ""}`}>
           <CardContent className="p-3.5">
-            <p className="text-[11px] text-muted-foreground font-medium">Justificadas</p>
-            <p className="text-xl font-extrabold mt-1 text-amber-600">
+            <p className="text-[11px] text-muted-foreground font-medium">Atestados (FJ)</p>
+            <p className={`text-xl font-extrabold mt-1 ${evaluation.justifiedAlertLevel === "alto" ? "text-red-600" : "text-amber-600"}`}>
               {evaluation.justifiedAbsences}
             </p>
-            <p className="text-[10px] text-muted-foreground mt-0.5">Atestado / FJ</p>
+            <p className="text-[10px] text-muted-foreground mt-0.5">
+              {evaluation.justifiedAbsences > 0
+                ? `${evaluation.monFriJustifiedRatio}% em Seg/Sex`
+                : "Nenhum no período"}
+            </p>
           </CardContent>
         </Card>
 
@@ -903,6 +924,46 @@ export function IndividualEmployeeReport({
           </CardContent>
         </Card>
       </div>
+
+      {/* ── Banner de Alerta de Rastreamento de Atestados (FJ) ─────────────── */}
+      {evaluation.justifiedAlertLevel !== "none" && evaluation.justifiedAlertText && (
+        <div
+          className={`rounded-xl border p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+            evaluation.justifiedAlertLevel === "alto"
+              ? "bg-red-50 border-red-300 text-red-900 dark:bg-red-950/40 dark:border-red-900 dark:text-red-200"
+              : "bg-amber-50 border-amber-300 text-amber-900 dark:bg-amber-950/40 dark:border-amber-900 dark:text-amber-200"
+          }`}
+        >
+          <div className="flex items-start gap-2.5">
+            <AlertTriangle
+              className={`h-5 w-5 shrink-0 mt-0.5 ${
+                evaluation.justifiedAlertLevel === "alto" ? "text-red-600" : "text-amber-600"
+              }`}
+            />
+            <div className="space-y-1 text-xs">
+              <p className="font-bold text-sm">
+                Rastreamento de Atestados (FJ) —{" "}
+                {evaluation.justifiedAlertLevel === "alto" ? "Risco / Padrão Suspeito" : "Monitoramento"}
+              </p>
+              <p>{evaluation.justifiedAlertText}</p>
+              {evaluation.justifiedOccurrences.length > 0 && (
+                <div className="flex flex-wrap gap-1.5 pt-1">
+                  {evaluation.justifiedOccurrences.slice(0, 8).map((occ) => (
+                    <Badge
+                      key={occ.date}
+                      variant="outline"
+                      className="text-[10px] bg-white/80 dark:bg-slate-900 border-amber-400 text-amber-900 dark:text-amber-200"
+                    >
+                      {formatDateBr(occ.date)} ({occ.dayOfWeek})
+                      {occ.observation ? `: ${occ.observation.slice(0, 28)}` : ""}
+                    </Badge>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* ── Detalhamento dos 4 Pilares + Avaliação Opcional de Campo ───────── */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
@@ -1137,49 +1198,92 @@ export function IndividualEmployeeReport({
           </Card>
         )}
 
-        {/* Padrão de Faltas por Dia da Semana + Atividades em Equipes */}
+        {/* Padrão de Faltas & Atestados por Dia da Semana + Atividades em Equipes */}
         <Card className="lg:col-span-4 shadow-xs flex flex-col justify-between">
           <CardHeader className="pb-3">
             <CardTitle className="text-base flex items-center gap-2">
               <ShieldAlert className="h-4 w-4 text-primary" />
-              Padrão de Faltas (Seg – Sex)
+              Rastreamento Semanal (Seg – Sex)
             </CardTitle>
             <CardDescription className="text-xs">
-              Identifica concentração de ausências por dia da semana
+              Concentração de Faltas (F) e Atestados (FJ) por dia da semana
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-4">
-            <div className="grid grid-cols-5 gap-2 text-center">
-              {(["Seg", "Ter", "Qua", "Qui", "Sex"] as const).map((dayName) => {
-                const count = evaluation.weekdayAbsences[dayName] || 0;
-                const isHigh = count >= 2;
-                return (
-                  <div
-                    key={dayName}
-                    className={`p-2 rounded-lg border ${
-                      isHigh
-                        ? "bg-red-50 border-red-300 text-red-700 dark:bg-red-950/30 dark:border-red-800"
-                        : count > 0
-                        ? "bg-amber-50 border-amber-200 text-amber-800 dark:bg-amber-950/20 dark:border-amber-800"
-                        : "bg-muted/30 border-border text-muted-foreground"
-                    }`}
-                  >
-                    <div className="text-[10px] font-semibold">{dayName}</div>
-                    <div className="text-base font-extrabold mt-0.5">
-                      {count.toString().replace(".", ",")}
+            <div className="space-y-2">
+              <p className="text-[11px] font-semibold text-red-600">Faltas (F / Meias)</p>
+              <div className="grid grid-cols-5 gap-1.5 text-center">
+                {(["Seg", "Ter", "Qua", "Qui", "Sex"] as const).map((dayName) => {
+                  const count = evaluation.weekdayAbsences[dayName] || 0;
+                  const isHigh = count >= 2;
+                  return (
+                    <div
+                      key={dayName}
+                      className={`p-1.5 rounded-lg border ${
+                        isHigh
+                          ? "bg-red-50 border-red-300 text-red-700 dark:bg-red-950/30 dark:border-red-800"
+                          : count > 0
+                          ? "bg-orange-50 border-orange-200 text-orange-800 dark:bg-orange-950/20 dark:border-orange-800"
+                          : "bg-muted/30 border-border text-muted-foreground"
+                      }`}
+                    >
+                      <div className="text-[10px] font-semibold">{dayName}</div>
+                      <div className="text-sm font-extrabold mt-0.5">
+                        {count.toString().replace(".", ",")}
+                      </div>
                     </div>
-                  </div>
-                );
-              })}
+                  );
+                })}
+              </div>
             </div>
 
-            {evaluation.absencesFull > 0 && (
-              <div className="text-xs text-muted-foreground bg-muted/40 p-2.5 rounded-lg border">
-                <strong>Segundas e Sextas:</strong> representam{" "}
-                <strong className={evaluation.monFriAbsenceRatio >= 65 ? "text-red-600" : "text-foreground"}>
-                  {evaluation.monFriAbsenceRatio}%
-                </strong>{" "}
-                das faltas em dias úteis no período.
+            <div className="space-y-2">
+              <p className="text-[11px] font-semibold text-amber-700 dark:text-amber-400">
+                Atestados / Justificadas (FJ)
+              </p>
+              <div className="grid grid-cols-5 gap-1.5 text-center">
+                {(["Seg", "Ter", "Qua", "Qui", "Sex"] as const).map((dayName) => {
+                  const count = evaluation.weekdayJustified[dayName] || 0;
+                  const isMonFriAlert = (dayName === "Seg" || dayName === "Sex") && count >= 1;
+                  return (
+                    <div
+                      key={dayName}
+                      className={`p-1.5 rounded-lg border ${
+                        count >= 2 || isMonFriAlert
+                          ? "bg-amber-100 border-amber-400 text-amber-900 dark:bg-amber-950/40 dark:border-amber-700 dark:text-amber-300"
+                          : count > 0
+                          ? "bg-amber-50 border-amber-200 text-amber-800 dark:bg-amber-950/20 dark:border-amber-800"
+                          : "bg-muted/30 border-border text-muted-foreground"
+                      }`}
+                    >
+                      <div className="text-[10px] font-semibold">{dayName}</div>
+                      <div className="text-sm font-extrabold mt-0.5">{count}</div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
+            {(evaluation.absencesFull > 0 || evaluation.justifiedAbsences > 0) && (
+              <div className="text-[11px] text-muted-foreground bg-muted/40 p-2.5 rounded-lg border space-y-1">
+                {evaluation.absencesFull > 0 && (
+                  <div>
+                    <strong>Faltas em Seg/Sex:</strong>{" "}
+                    <strong className={evaluation.monFriAbsenceRatio >= 65 ? "text-red-600" : "text-foreground"}>
+                      {evaluation.monFriAbsenceRatio}%
+                    </strong>{" "}
+                    das faltas úteis.
+                  </div>
+                )}
+                {evaluation.justifiedAbsences > 0 && (
+                  <div>
+                    <strong>Atestados em Seg/Sex:</strong>{" "}
+                    <strong className={evaluation.monFriJustifiedRatio >= 60 ? "text-red-600" : "text-amber-700"}>
+                      {evaluation.monFriJustifiedRatio}%
+                    </strong>{" "}
+                    dos atestados ({evaluation.avgJustifiedPerMonth.toFixed(1).replace(".", ",")}/mês).
+                  </div>
+                )}
               </div>
             )}
 

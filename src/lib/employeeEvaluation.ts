@@ -72,10 +72,16 @@ export interface EmployeeEvaluationResult {
   warningsCount: number;
   lateOrEarlyCount: number;
   daysWorked: number;             // presences + 0.5*half + justified
-  attendanceRate: number;         // 0..100
+  attendanceRate: number;         // 0..100 (Presença efetiva em obra)
   longestPresenceStreak: number;
-  weekdayAbsences: Record<string, number>; // seg, ter, qua, qui, sex
+  weekdayAbsences: Record<string, number>;  // faltas seg..sex
+  weekdayJustified: Record<string, number>; // atestados (FJ) seg..sex
   monFriAbsenceRatio: number;     // % of absences on Monday or Friday
+  monFriJustifiedRatio: number;   // % of atestados (FJ) on Monday or Friday
+  avgJustifiedPerMonth: number;   // média mensal de atestados
+  justifiedAlertLevel: "none" | "atencao" | "alto";
+  justifiedAlertText: string | null;
+  justifiedOccurrences: OccurrenceItem[];
   occurrences: OccurrenceItem[];
   monthlyBreakdown: MonthlyBreakdown[];
   pillars: ScorePillar[];
@@ -251,6 +257,14 @@ export function evaluateEmployee(
     Sex: 0,
   };
 
+  const weekdayJustified: Record<string, number> = {
+    Seg: 0,
+    Ter: 0,
+    Qua: 0,
+    Qui: 0,
+    Sex: 0,
+  };
+
   const occurrences: OccurrenceItem[] = [];
   const monthMap: Record<string, {
     presences: number;
@@ -314,6 +328,8 @@ export function evaluateEmployee(
     } else if (status === "justified_absence") {
       justifiedAbsences += 1;
       monthMap[mKey].justified += 1;
+      currentStreak = 0;
+      if (dowName in weekdayJustified) weekdayJustified[dowName] += 1;
     } else if (status === "suspension") {
       suspensions += 1;
       monthMap[mKey].suspensions += 1;
@@ -355,7 +371,7 @@ export function evaluateEmployee(
     .map(mKey => {
       const [yy, mm] = mKey.split("-").map(Number);
       const st = monthMap[mKey];
-      const weightedPres = st.presences + st.halfPresences * 0.5 + st.justified;
+      const weightedPres = st.presences + st.halfPresences * 0.5;
       const rate = st.totalDays > 0 ? Math.round((weightedPres / st.totalDays) * 1000) / 10 : 100;
       return {
         monthKey: mKey,
@@ -375,64 +391,102 @@ export function evaluateEmployee(
   const absencesTotal = absencesFull + halfPresences * 0.5;
   const daysWorked = totalPresencesWeighted + justifiedAbsences;
 
+  // Taxa de Presença Efetiva em Obra (atestados reduzem a presença real na obra para rastreamento)
   const attendanceRate =
     totalRecordedDays > 0
-      ? Math.round(((totalPresencesWeighted + justifiedAbsences) / totalRecordedDays) * 1000) / 10
+      ? Math.round((totalPresencesWeighted / totalRecordedDays) * 1000) / 10
       : 100;
 
-  // Mon/Fri absence concentration
+  // Mon/Fri absence & justified (atestado) concentration
   const totalWeekdayAbsences = Object.values(weekdayAbsences).reduce((a, b) => a + b, 0);
   const monFriAbsences = (weekdayAbsences["Seg"] || 0) + (weekdayAbsences["Sex"] || 0);
   const monFriAbsenceRatio =
     totalWeekdayAbsences > 0 ? Math.round((monFriAbsences / totalWeekdayAbsences) * 100) : 0;
 
-  // ── SCORING ENGINE (0.0 to 10.0) ───────────────────────────────────────────
-  // Scale penalties proportionally if looking at multi-month history so a 6-month veteran isn't unfairly crushed by 1 old absence
-  const monthsFactor = Math.max(1, monthlyBreakdown.length);
+  const totalWeekdayJustified = Object.values(weekdayJustified).reduce((a, b) => a + b, 0);
+  const monFriJustified = (weekdayJustified["Seg"] || 0) + (weekdayJustified["Sex"] || 0);
+  const monFriJustifiedRatio =
+    totalWeekdayJustified > 0 ? Math.round((monFriJustified / totalWeekdayJustified) * 100) : 0;
 
-  // Pillar 1: Assiduidade (40%)
+  const monthsFactor = Math.max(1, monthlyBreakdown.length);
+  const avgJustifiedPerMonth = Math.round((justifiedAbsences / monthsFactor) * 10) / 10;
+
+  // Alerta de Rastreamento de Atestados (FJ)
+  let justifiedAlertLevel: "none" | "atencao" | "alto" = "none";
+  let justifiedAlertText: string | null = null;
+
+  if (avgJustifiedPerMonth >= 3 || justifiedAbsences >= 4) {
+    justifiedAlertLevel = "alto";
+    justifiedAlertText =
+      justifiedAbsences >= 2 && monFriJustifiedRatio >= 60
+        ? `Alerta Crítico de Atestados: ${justifiedAbsences} atestado(s) no período (média ${avgJustifiedPerMonth.toFixed(1).replace(".", ",")}/mês) com ${monFriJustifiedRatio}% concentrados em Segundas ou Sextas.`
+        : `Alerta Crítico de Atestados: Alta recorrência de ${justifiedAbsences} atestado(s) no período (média ${avgJustifiedPerMonth.toFixed(1).replace(".", ",")}/mês). Recomenda-se auditoria/verificação pelo RH.`;
+  } else if (justifiedAbsences >= 2 && monFriJustifiedRatio >= 60) {
+    justifiedAlertLevel = "alto";
+    justifiedAlertText = `Padrão Suspeito de Atestados: ${monFriJustifiedRatio}% dos ${justifiedAbsences} atestado(s) ocorreram em Segundas ou Sextas-feiras ("emenda" de fim de semana).`;
+  } else if (justifiedAbsences >= 2 || avgJustifiedPerMonth >= 1.5) {
+    justifiedAlertLevel = "atencao";
+    justifiedAlertText = `Atenção a Atestados: ${justifiedAbsences} atestado(s) registrado(s) no período (média ${avgJustifiedPerMonth.toFixed(1).replace(".", ",")}/mês). Acompanhar recorrência.`;
+  }
+
+  // ── SCORING ENGINE (0.0 to 10.0) ───────────────────────────────────────────
+  // Pillar 1: Assiduidade Efetiva em Obra (40%)
+  // Atestados contam apenas 0,35 (em vez de 1,0), pois a frente de obra ficou desfalcada
   const effectiveAttendanceForScore =
     totalRecordedDays > 0
-      ? ((presences + halfPresences * 0.5 + justifiedAbsences * 0.9) / totalRecordedDays) * 10
+      ? ((presences + halfPresences * 0.5 + justifiedAbsences * 0.35) / totalRecordedDays) * 10
       : 10;
   const scoreAssiduidade = clamp(Math.round(effectiveAttendanceForScore * 10) / 10, 0, 10);
 
-  // Pillar 2: Compromisso / Faltas Injustificadas (25%)
-  const absencePenaltyRaw =
-    absencesUnexcused * 2.0 + absencesExcused * 0.75 + halfPresences * 0.5;
+  // Pillar 2: Compromisso — Faltas & Atestados (25%)
+  // Falta s/ aviso (-2.0), Atestado/FJ (-1.4 cada + agravante de recorrência), Falta avisada (-0.75), Meia (-0.5)
+  let absencePenaltyRaw =
+    absencesUnexcused * 2.0 +
+    justifiedAbsences * 1.4 +
+    absencesExcused * 0.75 +
+    halfPresences * 0.5;
+  if (avgJustifiedPerMonth >= 3) {
+    absencePenaltyRaw += 1.2 * Math.sqrt(monthsFactor);
+  }
   const scaledAbsencePenalty = absencePenaltyRaw / Math.sqrt(monthsFactor);
   const scoreCompromisso = clamp(Math.round((10 - scaledAbsencePenalty) * 10) / 10, 0, 10);
 
   // Pillar 3: Disciplina & Conduta (20%)
-  const disciplinePenaltyRaw =
+  let disciplinePenaltyRaw =
     warningsCount * 2.2 + suspensions * 3.8 + dsrCount * 1.4;
+  if (avgJustifiedPerMonth >= 3) {
+    disciplinePenaltyRaw += 1.5 * Math.sqrt(monthsFactor);
+  }
   const scaledDisciplinePenalty = disciplinePenaltyRaw / Math.sqrt(monthsFactor);
   const scoreDisciplina = clamp(Math.round((10 - scaledDisciplinePenalty) * 10) / 10, 0, 10);
 
   // Pillar 4: Pontualidade & Regularidade (15%)
   let regularityPenalty = (lateOrEarlyCount * 1.0 + halfPresences * 0.6) / Math.sqrt(monthsFactor);
-  if (absencesFull >= 2 && monFriAbsenceRatio >= 75) {
-    regularityPenalty += 1.0; // Padrão recorrente de faltas em segundas/sextas
+  if (absencesFull >= 2 && monFriAbsenceRatio >= 65) {
+    regularityPenalty += 1.2; // Padrão recorrente de faltas em segundas/sextas
+  }
+  if (justifiedAbsences >= 2 && monFriJustifiedRatio >= 60) {
+    regularityPenalty += 1.6; // Padrão suspeito de atestados em segundas/sextas
   }
   const scoreRegularidade = clamp(Math.round((10 - regularityPenalty) * 10) / 10, 0, 10);
 
   const pillars: ScorePillar[] = [
     {
       key: "assiduidade",
-      label: "Assiduidade Geral",
+      label: "Assiduidade Efetiva",
       weight: 40,
       score: scoreAssiduidade,
-      detail: `${attendanceRate.toFixed(1).replace(".", ",")}% de presença em ${totalRecordedDays} dia(s) registrado(s)`,
+      detail: `${attendanceRate.toFixed(1).replace(".", ",")}% de presença real em obra (${totalRecordedDays} dia(s) apontado(s))`,
     },
     {
       key: "compromisso",
-      label: "Compromisso (Faltas)",
+      label: "Compromisso (Faltas & Atestados)",
       weight: 25,
       score: scoreCompromisso,
       detail:
-        absencesTotal === 0
-          ? "Nenhuma falta registrada no período"
-          : `${absencesUnexcused} s/ aviso • ${absencesExcused} avisada(s) • ${halfPresences} meia(s)`,
+        absencesTotal === 0 && justifiedAbsences === 0
+          ? "Nenhuma falta ou atestado registrado no período"
+          : `${absencesUnexcused} falta(s) s/ aviso • ${justifiedAbsences} atestado(s) • ${absencesExcused} avisada(s) • ${halfPresences} meia(s)`,
     },
     {
       key: "disciplina",
@@ -440,9 +494,9 @@ export function evaluateEmployee(
       weight: 20,
       score: scoreDisciplina,
       detail:
-        warningsCount === 0 && suspensions === 0 && dsrCount === 0
+        warningsCount === 0 && suspensions === 0 && dsrCount === 0 && avgJustifiedPerMonth < 3
           ? "Histórico disciplinar limpo (sem advertências/suspensões)"
-          : `${warningsCount} adv. • ${suspensions} susp. • ${dsrCount} DSR`,
+          : `${warningsCount} adv. • ${suspensions} susp. • ${dsrCount} DSR${avgJustifiedPerMonth >= 3 ? " • Excesso de atestados" : ""}`,
     },
     {
       key: "regularidade",
@@ -450,9 +504,15 @@ export function evaluateEmployee(
       weight: 15,
       score: scoreRegularidade,
       detail:
-        lateOrEarlyCount === 0 && halfPresences === 0
-          ? "Jornada cumprida regularmente sem ocorrências de horário"
-          : `${lateOrEarlyCount} ocorrência(s) de atraso/saída • ${halfPresences} meia jornada`,
+        lateOrEarlyCount === 0 &&
+        halfPresences === 0 &&
+        !(justifiedAbsences >= 2 && monFriJustifiedRatio >= 60)
+          ? "Jornada cumprida regularmente sem padrão atípico"
+          : `${lateOrEarlyCount} atraso/saída • ${halfPresences} meia(s)${
+              justifiedAbsences >= 2 && monFriJustifiedRatio >= 60
+                ? ` • ${monFriJustifiedRatio}% atestados em Seg/Sex`
+                : ""
+            }`,
     },
   ];
 
@@ -518,8 +578,15 @@ export function evaluateEmployee(
   if (totalRecordedDays === 0) {
     insights.push("Ainda não há apontamentos registrados para este colaborador no período selecionado.");
   } else {
-    if (absencesTotal === 0 && suspensions === 0) {
-      insights.push(`100% livre de faltas injustificadas no período (${longestPresenceStreak} dias seguidos de presença).`);
+    if (absencesTotal === 0 && justifiedAbsences === 0 && suspensions === 0) {
+      insights.push(`100% de presença efetiva sem faltas nem atestados no período (${longestPresenceStreak} dias seguidos).`);
+    }
+    if (justifiedAlertText) {
+      insights.push(justifiedAlertText);
+    } else if (justifiedAbsences > 0) {
+      insights.push(
+        `Apresentou ${justifiedAbsences} atestado(s) / falta(s) justificada(s) no período (${monFriJustifiedRatio}% em Seg/Sex).`
+      );
     }
     if (absencesUnexcused > 0) {
       insights.push(
@@ -530,9 +597,6 @@ export function evaluateEmployee(
       insights.push(
         `Teve ${absencesExcused} falta(s) avisada(s) previamente (sem aplicação de advertência, porém com desconto da diária).`
       );
-    }
-    if (justifiedAbsences > 0) {
-      insights.push(`Apresentou ${justifiedAbsences} dia(s) de falta justificada / atestado.`);
     }
     if (warningsCount > 0 || suspensions > 0) {
       insights.push(
@@ -553,6 +617,9 @@ export function evaluateEmployee(
       insights.push(`Destaque de constância: sequência máxima de ${longestPresenceStreak} presenças consecutivas.`);
     }
   }
+
+  const reversedOccurrences = occurrences.reverse();
+  const justifiedOccurrences = reversedOccurrences.filter(o => o.status === "justified_absence");
 
   return {
     startDate,
@@ -575,8 +642,14 @@ export function evaluateEmployee(
     attendanceRate,
     longestPresenceStreak,
     weekdayAbsences,
+    weekdayJustified,
     monFriAbsenceRatio,
-    occurrences: occurrences.reverse(), // most recent first
+    monFriJustifiedRatio,
+    avgJustifiedPerMonth,
+    justifiedAlertLevel,
+    justifiedAlertText,
+    justifiedOccurrences,
+    occurrences: reversedOccurrences, // most recent first
     monthlyBreakdown,
     pillars,
     autoScore,

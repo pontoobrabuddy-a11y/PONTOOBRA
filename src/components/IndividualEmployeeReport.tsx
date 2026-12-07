@@ -47,6 +47,8 @@ import {
   Clock,
   FileCheck2,
   UserX,
+  Search,
+  X,
 } from "lucide-react";
 
 interface IndividualEmployeeReportProps {
@@ -137,6 +139,7 @@ export function IndividualEmployeeReport({
     setPeriodType(initialPeriodType);
   }, [initialPeriodType, selectedEmployeeId]);
   const [empSearch, setEmpSearch] = useState("");
+  const [searchDropdownOpen, setSearchDropdownOpen] = useState(false);
   const [copiedWpp, setCopiedWpp] = useState(false);
 
   // Field evaluation (persisted in localStorage per employee)
@@ -648,31 +651,93 @@ export function IndividualEmployeeReport({
       <Card className="border-primary/20 bg-slate-50/60 dark:bg-slate-900/40">
         <CardContent className="p-4">
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 items-end">
-            {/* Filtro rápido + Seletor de Funcionário */}
+            {/* Buscador interativo + Seletor de Funcionário */}
             <div className="lg:col-span-5 space-y-1.5">
               <Label className="text-xs font-semibold text-muted-foreground">
-                Selecionar Colaborador para Análise
+                Procurar ou Selecionar Colaborador
               </Label>
-              <div className="flex gap-2">
+              <div className="relative">
+                <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground pointer-events-none" />
                 <Input
-                  placeholder="Filtrar nome..."
+                  placeholder={`Buscar funcionário... (atual: ${selectedEmp.name})`}
                   value={empSearch}
-                  onChange={(e) => setEmpSearch(e.target.value)}
-                  className="w-36 h-9 text-xs bg-background"
+                  onFocus={() => setSearchDropdownOpen(true)}
+                  onBlur={() => setTimeout(() => setSearchDropdownOpen(false), 180)}
+                  onChange={(e) => {
+                    setEmpSearch(e.target.value);
+                    setSearchDropdownOpen(true);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && filteredEmployeesList.length > 0) {
+                      onSelectEmployee(filteredEmployeesList[0].id);
+                      setEmpSearch("");
+                      setSearchDropdownOpen(false);
+                    } else if (e.key === "Escape") {
+                      setSearchDropdownOpen(false);
+                    }
+                  }}
+                  className="pl-8 pr-8 h-9 text-xs bg-background font-medium"
                 />
-                <select
-                  value={selectedEmp.id}
-                  onChange={(e) => onSelectEmployee(e.target.value)}
-                  className="flex-1 h-9 px-3 rounded-md border border-input bg-background text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-ring cursor-pointer"
-                >
-                  {filteredEmployeesList.map((e) => (
-                    <option key={e.id} value={e.id}>
-                      {e.employee_number ? `#${e.employee_number} - ` : ""}
-                      {e.name} {e.role ? `(${e.role})` : ""}
-                      {e.status !== "ativo" ? ` [${e.status.toUpperCase()}]` : ""}
-                    </option>
-                  ))}
-                </select>
+                {empSearch && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEmpSearch("");
+                      setSearchDropdownOpen(false);
+                    }}
+                    className="absolute right-2.5 top-2.5 text-muted-foreground hover:text-foreground cursor-pointer"
+                    title="Limpar busca"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                )}
+
+                {searchDropdownOpen && (
+                  <div className="absolute z-40 mt-1 w-full max-h-64 overflow-y-auto rounded-lg border bg-popover shadow-lg divide-y">
+                    {filteredEmployeesList.length === 0 ? (
+                      <div className="p-3 text-xs text-muted-foreground text-center">
+                        Nenhum colaborador encontrado para &ldquo;{empSearch}&rdquo;.
+                      </div>
+                    ) : (
+                      filteredEmployeesList.slice(0, 25).map((e) => {
+                        const isSelected = e.id === selectedEmp.id;
+                        return (
+                          <button
+                            key={e.id}
+                            type="button"
+                            onMouseDown={(ev) => {
+                              ev.preventDefault();
+                              onSelectEmployee(e.id);
+                              setEmpSearch("");
+                              setSearchDropdownOpen(false);
+                            }}
+                            className={`w-full text-left px-3 py-2 text-xs flex items-center justify-between gap-2 hover:bg-muted/70 transition-colors cursor-pointer ${
+                              isSelected ? "bg-primary/10 font-bold text-primary" : ""
+                            }`}
+                          >
+                            <div className="min-w-0 truncate">
+                              <span className="font-semibold">
+                                {e.employee_number ? `#${e.employee_number} - ` : ""}
+                                {e.name}
+                              </span>
+                              {e.nickname && (
+                                <span className="text-muted-foreground ml-1">({e.nickname})</span>
+                              )}
+                              <span className="text-[10px] text-muted-foreground block">
+                                {e.role || "Sem cargo"} • {e.pagador || "—"}
+                              </span>
+                            </div>
+                            {e.status !== "ativo" && (
+                              <Badge variant="outline" className="text-[9px] shrink-0">
+                                {e.status.toUpperCase()}
+                              </Badge>
+                            )}
+                          </button>
+                        );
+                      })
+                    )}
+                  </div>
+                )}
               </div>
             </div>
 

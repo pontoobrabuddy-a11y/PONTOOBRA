@@ -6,6 +6,7 @@ import { useStore } from "@/store/useStore";
 import { evaluateEmployee } from "@/lib/employeeEvaluation";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import {
   AlertTriangle,
@@ -16,6 +17,8 @@ import {
   ShieldAlert,
   CheckCircle2,
   User,
+  Search,
+  X,
 } from "lucide-react";
 
 interface DismissalRadarCardProps {
@@ -32,6 +35,7 @@ export function DismissalRadarCard({
   const { employees, attendance } = useStore();
   const [isExpanded, setIsExpanded] = useState(true);
   const [showAll, setShowAll] = useState(false);
+  const [radarSearch, setRadarSearch] = useState("");
 
   const rankedLowPerformers = useMemo(() => {
     const active = employees.filter((e) => {
@@ -56,6 +60,7 @@ export function DismissalRadarCard({
     );
 
     return {
+      allEvaluated: evaluated,
       critical,
       attention,
       flagged: [...critical, ...attention],
@@ -63,12 +68,24 @@ export function DismissalRadarCard({
     };
   }, [employees, attendance, monthStr, companyFilter]);
 
-  const listToDisplay =
-    rankedLowPerformers.flagged.length > 0
+  const trimmedSearch = radarSearch.trim().toLowerCase();
+
+  const listToDisplay = useMemo(() => {
+    if (trimmedSearch) {
+      return rankedLowPerformers.allEvaluated.filter(
+        ({ emp }) =>
+          emp.name.toLowerCase().includes(trimmedSearch) ||
+          emp.nickname?.toLowerCase().includes(trimmedSearch) ||
+          emp.role?.toLowerCase().includes(trimmedSearch) ||
+          String(emp.employee_number || "").includes(trimmedSearch)
+      );
+    }
+    return rankedLowPerformers.flagged.length > 0
       ? showAll
         ? rankedLowPerformers.flagged
         : rankedLowPerformers.flagged.slice(0, 5)
       : rankedLowPerformers.lowest5.slice(0, 3);
+  }, [trimmedSearch, rankedLowPerformers, showAll]);
 
   const criticalCount = rankedLowPerformers.critical.length;
   const attentionCount = rankedLowPerformers.attention.length;
@@ -152,14 +169,37 @@ export function DismissalRadarCard({
       </CardHeader>
 
       {isExpanded && (
-        <CardContent className="pt-0 pb-3 px-4">
+        <CardContent className="pt-0 pb-3 px-4 space-y-2.5">
+          {/* Buscador rápido no Radar */}
+          <div className="relative">
+            <Search className="absolute left-2.5 top-2.5 h-3.5 w-3.5 text-muted-foreground" />
+            <Input
+              value={radarSearch}
+              onChange={(e) => setRadarSearch(e.target.value)}
+              placeholder="Procurar funcionário no radar (nome, apelido, cargo ou nº)..."
+              className="pl-8 pr-8 h-8 text-xs bg-background"
+            />
+            {radarSearch && (
+              <button
+                type="button"
+                onClick={() => setRadarSearch("")}
+                className="absolute right-2.5 top-2 text-muted-foreground hover:text-foreground cursor-pointer"
+                title="Limpar busca"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            )}
+          </div>
+
           {listToDisplay.length === 0 ? (
             <div className="text-xs text-muted-foreground py-3 text-center">
-              Nenhum funcionário com apontamentos registrados neste período para ranquear.
+              {trimmedSearch
+                ? `Nenhum funcionário encontrado para "${radarSearch}".`
+                : "Nenhum funcionário com apontamentos registrados para ranquear."}
             </div>
           ) : (
             <div className="space-y-2">
-              {rankedLowPerformers.flagged.length === 0 && (
+              {!trimmedSearch && rankedLowPerformers.flagged.length === 0 && (
                 <div className="text-[11px] text-emerald-700 dark:text-emerald-400 font-medium pb-1">
                   Nenhum funcionário está abaixo da nota 7,5 no histórico completo. Abaixo estão as 3 menores notas gerais para acompanhamento:
                 </div>
@@ -286,7 +326,7 @@ export function DismissalRadarCard({
                 );
               })}
 
-              {rankedLowPerformers.flagged.length > 5 && (
+              {!trimmedSearch && rankedLowPerformers.flagged.length > 5 && (
                 <div className="text-center pt-1">
                   <Button
                     variant="ghost"

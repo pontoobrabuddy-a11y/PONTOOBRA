@@ -3,7 +3,7 @@
 import { useState, useMemo } from "react";
 import Link from "next/link";
 import { useStore } from "@/store/useStore";
-import { evaluateEmployee, ReportPeriodType } from "@/lib/employeeEvaluation";
+import { evaluateEmployee } from "@/lib/employeeEvaluation";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -30,7 +30,6 @@ export function DismissalRadarCard({
   onOpenReport,
 }: DismissalRadarCardProps) {
   const { employees, attendance } = useStore();
-  const [radarPeriod, setRadarPeriod] = useState<ReportPeriodType>("month");
   const [isExpanded, setIsExpanded] = useState(true);
   const [showAll, setShowAll] = useState(false);
 
@@ -43,10 +42,10 @@ export function DismissalRadarCard({
 
     const evaluated = active
       .map((emp) => {
-        const evalRes = evaluateEmployee(emp, attendance, radarPeriod, monthStr);
+        const evalRes = evaluateEmployee(emp, attendance, "all", monthStr);
         return { emp, evalRes };
       })
-      // Consider only employees who actually have recorded attendance in the period
+      // Consider only employees who actually have recorded attendance in their history
       .filter((x) => x.evalRes.totalRecordedDays > 0)
       .sort((a, b) => a.evalRes.finalScore - b.evalRes.finalScore);
 
@@ -62,7 +61,7 @@ export function DismissalRadarCard({
       flagged: [...critical, ...attention],
       lowest5: evaluated.slice(0, 5),
     };
-  }, [employees, attendance, radarPeriod, monthStr, companyFilter]);
+  }, [employees, attendance, monthStr, companyFilter]);
 
   const listToDisplay =
     rankedLowPerformers.flagged.length > 0
@@ -122,22 +121,15 @@ export function DismissalRadarCard({
                 )}
               </CardTitle>
               <CardDescription className="text-[11px]">
-                Ranqueamento automático pelas menores notas de frequência, faltas, atestados e disciplina
+                Ranqueamento automático considerando <strong>todo o histórico</strong> de frequência, faltas, atestados e disciplina
               </CardDescription>
             </div>
           </div>
 
           <div className="flex items-center gap-2 self-end sm:self-center">
-            <select
-              value={radarPeriod}
-              onChange={(e) => setRadarPeriod(e.target.value as ReportPeriodType)}
-              className="h-7 px-2 rounded-md border border-input bg-background text-[11px] font-medium cursor-pointer"
-              title="Período usado para calcular as menores notas"
-            >
-              <option value="month">Mês Selecionado</option>
-              <option value="last_3m">Últimos 3 Meses</option>
-              <option value="all">Histórico Completo</option>
-            </select>
+            <Badge variant="secondary" className="text-[10px] font-semibold">
+              Histórico Completo
+            </Badge>
 
             <Button
               variant="ghost"
@@ -169,7 +161,7 @@ export function DismissalRadarCard({
             <div className="space-y-2">
               {rankedLowPerformers.flagged.length === 0 && (
                 <div className="text-[11px] text-emerald-700 dark:text-emerald-400 font-medium pb-1">
-                  Nenhum funcionário está abaixo da nota 7,5 neste período. Abaixo estão as 3 menores notas atuais para acompanhamento:
+                  Nenhum funcionário está abaixo da nota 7,5 no histórico completo. Abaixo estão as 3 menores notas gerais para acompanhamento:
                 </div>
               )}
 

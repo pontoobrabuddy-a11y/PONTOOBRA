@@ -54,6 +54,7 @@ interface IndividualEmployeeReportProps {
   onSelectEmployee: (id: string) => void;
   monthStr: string;
   onChangeMonthStr: (m: string) => void;
+  initialPeriodType?: ReportPeriodType;
 }
 
 const GRADE_STYLES = {
@@ -125,11 +126,16 @@ export function IndividualEmployeeReport({
   onSelectEmployee,
   monthStr,
   onChangeMonthStr,
+  initialPeriodType = "all",
 }: IndividualEmployeeReportProps) {
   const { employees, attendance } = useStore();
   const { historyTeams, fetchAllHistoryTeams } = useDailyTeams();
 
-  const [periodType, setPeriodType] = useState<ReportPeriodType>("month");
+  const [periodType, setPeriodType] = useState<ReportPeriodType>(initialPeriodType);
+
+  useEffect(() => {
+    setPeriodType(initialPeriodType);
+  }, [initialPeriodType, selectedEmployeeId]);
   const [empSearch, setEmpSearch] = useState("");
   const [copiedWpp, setCopiedWpp] = useState(false);
 

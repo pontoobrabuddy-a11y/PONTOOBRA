@@ -87,6 +87,7 @@ export default function RelatoriosPage() {
   });
   const [viewMode, setViewMode] = useState<'resumo' | 'espelho' | 'individual'>('resumo');
   const [selectedIndividualEmpId, setSelectedIndividualEmpId] = useState<string>("");
+  const [individualInitialPeriod, setIndividualInitialPeriod] = useState<'month' | 'all'>('all');
 
   // Ler parâmetros da URL (?tab=individual&empId=...) para abrir direto o relatório individual
   useEffect(() => {
@@ -102,8 +103,9 @@ export default function RelatoriosPage() {
     }
   }, []);
 
-  const openIndividualReportFor = (empId: string) => {
+  const openIndividualReportFor = (empId: string, period: 'month' | 'all' = 'all') => {
     setSelectedIndividualEmpId(empId);
+    setIndividualInitialPeriod(period);
     setViewMode("individual");
   };
 
@@ -672,6 +674,7 @@ export default function RelatoriosPage() {
               onSelectEmployee={setSelectedIndividualEmpId}
               monthStr={monthStr}
               onChangeMonthStr={setMonthStr}
+              initialPeriodType={individualInitialPeriod}
             />
           ) : (
           <div className="rounded-md border overflow-x-auto">

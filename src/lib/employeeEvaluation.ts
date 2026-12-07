@@ -220,14 +220,18 @@ export function evaluateEmployee(
     endDate = refEnd;
     periodLabel = `Últimos 6 Meses (${MONTH_SHORT[startObj.getMonth()]}/${String(startObj.getFullYear()).slice(2)} a ${MONTH_SHORT[refMonth - 1]}/${String(refYear).slice(2)})`;
   } else {
-    // all history
+    // all history: incluir 100% dos registros de ponto do funcionário (independente do mês selecionado no filtro)
     const allEmpDates = Object.keys(attendance)
       .filter(d => attendance[d]?.[emp.id] != null)
       .sort();
-    startDate = emp.admission_date ? emp.admission_date.slice(0, 10) : (allEmpDates[0] || `${refYear}-01-01`);
-    endDate = allEmpDates.length > 0 && allEmpDates[allEmpDates.length - 1] > refEnd
-      ? allEmpDates[allEmpDates.length - 1]
-      : refEnd;
+    const adDate = emp.admission_date ? emp.admission_date.slice(0, 10) : "";
+    if (allEmpDates.length > 0) {
+      startDate = adDate && adDate < allEmpDates[0] ? adDate : allEmpDates[0];
+      endDate = allEmpDates[allEmpDates.length - 1];
+    } else {
+      startDate = adDate || `${refYear}-01-01`;
+      endDate = refEnd;
+    }
     periodLabel = `Histórico Completo (${startDate.split("-").reverse().join("/")} a ${endDate.split("-").reverse().join("/")})`;
   }
 

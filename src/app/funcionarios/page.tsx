@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useEffect, useMemo, useRef, Fragment } from "react";
+import Link from "next/link";
 import { useStore, Employee, SalaryHistory } from "@/store/useStore";
 import { createClient } from "@/lib/supabase/client";
 import { cn } from "@/lib/utils";
@@ -16,7 +17,7 @@ import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 import {
   Plus, Search, Edit2, Trash2, User, UserX, UserCheck, DollarSign,
   ClipboardList, Mail, ArrowUpDown, Hash, Copy, Check, Printer,
-  Layers, ChevronDown, ChevronRight
+  Layers, ChevronDown, ChevronRight, Award
 } from "lucide-react";
 
 // ─── Helpers ────────────────────────────────────────────────────────────────
@@ -680,6 +681,13 @@ ${signature}`;
       </TableCell>
       <TableCell className="text-right">
         <div className="flex justify-end gap-0.5 flex-wrap">
+          <Link
+            href={`/relatorios?tab=individual&empId=${emp.id}`}
+            title="Emitir Relatório Individual & Nota de Avaliação"
+            className="inline-flex items-center justify-center h-8 w-8 rounded-md hover:bg-muted transition-colors"
+          >
+            <Award className="h-4 w-4 text-primary" />
+          </Link>
           <Button variant="ghost" size="icon" onClick={() => openEditDialog(emp)} title="Editar">
             <Edit2 className="h-4 w-4 text-muted-foreground" />
           </Button>

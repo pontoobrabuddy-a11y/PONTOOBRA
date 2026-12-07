@@ -7,7 +7,8 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { Download, FileText, Search, LayoutGrid, List, ArrowUpDown } from "lucide-react";
+import { Download, FileText, Search, LayoutGrid, List, ArrowUpDown, Award } from "lucide-react";
+import { IndividualEmployeeReport } from "@/components/IndividualEmployeeReport";
 import ExcelJS from 'exceljs';
 import { saveAs } from 'file-saver';
 
@@ -83,7 +84,27 @@ export default function RelatoriosPage() {
     const m = String(d.getMonth() + 1).padStart(2, "0");
     return `${y}-${m}`;
   });
-  const [viewMode, setViewMode] = useState<'resumo' | 'espelho'>('resumo');
+  const [viewMode, setViewMode] = useState<'resumo' | 'espelho' | 'individual'>('resumo');
+  const [selectedIndividualEmpId, setSelectedIndividualEmpId] = useState<string>("");
+
+  // Ler parâmetros da URL (?tab=individual&empId=...) para abrir direto o relatório individual
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const params = new URLSearchParams(window.location.search);
+    const tab = params.get("tab");
+    const empId = params.get("empId");
+    if (tab === "individual") {
+      setViewMode("individual");
+    }
+    if (empId) {
+      setSelectedIndividualEmpId(empId);
+    }
+  }, []);
+
+  const openIndividualReportFor = (empId: string) => {
+    setSelectedIndividualEmpId(empId);
+    setViewMode("individual");
+  };
 
   const [yearStr, mStr] = monthStr.split('-');
   const year = parseInt(yearStr);
@@ -550,27 +571,37 @@ export default function RelatoriosPage() {
               <CardTitle>Filtros e Visualização</CardTitle>
               <CardDescription>Filtre por período, equipe ou mude o modo de visão.</CardDescription>
             </div>
-            <div className="flex bg-muted p-1 rounded-lg">
+            <div className="flex flex-wrap bg-muted p-1 rounded-lg gap-1">
               <Button 
                 variant={viewMode === 'resumo' ? 'default' : 'ghost'} 
                 size="sm" 
                 onClick={() => setViewMode('resumo')}
-                className="w-32"
+                className="px-3"
               >
-                <List className="h-4 w-4 mr-2" />
+                <List className="h-4 w-4 mr-1.5" />
                 Resumo
               </Button>
               <Button 
                 variant={viewMode === 'espelho' ? 'default' : 'ghost'} 
                 size="sm" 
                 onClick={() => setViewMode('espelho')}
-                className="w-32"
+                className="px-3"
               >
-                <LayoutGrid className="h-4 w-4 mr-2" />
+                <LayoutGrid className="h-4 w-4 mr-1.5" />
                 Espelho Ponto
+              </Button>
+              <Button 
+                variant={viewMode === 'individual' ? 'default' : 'ghost'} 
+                size="sm" 
+                onClick={() => setViewMode('individual')}
+                className="px-3"
+              >
+                <Award className="h-4 w-4 mr-1.5" />
+                Relatório Individual
               </Button>
             </div>
           </div>
+          {viewMode !== 'individual' && (
           <div className="flex flex-col md:flex-row gap-4 pt-4">
             <div className="flex-1">
               <div className="relative">
@@ -624,8 +655,17 @@ export default function RelatoriosPage() {
               />
             </div>
           </div>
+          )}
         </CardHeader>
         <CardContent>
+          {viewMode === 'individual' ? (
+            <IndividualEmployeeReport
+              selectedEmployeeId={selectedIndividualEmpId}
+              onSelectEmployee={setSelectedIndividualEmpId}
+              monthStr={monthStr}
+              onChangeMonthStr={setMonthStr}
+            />
+          ) : (
           <div className="rounded-md border overflow-x-auto">
             <Table className={viewMode === 'espelho' ? 'w-max min-w-full' : ''}>
               <TableHeader className="bg-slate-50 dark:bg-slate-900">
@@ -637,6 +677,7 @@ export default function RelatoriosPage() {
                     <TableHead className="text-center text-yellow-600 font-semibold">FALTAS JUSTIFICADAS</TableHead>
                     <TableHead className="text-center text-rose-600 font-semibold">DSR</TableHead>
                     <TableHead className="text-right font-bold text-primary">DIAS TRABALHADOS</TableHead>
+                    <TableHead className="text-right w-28">AVALIAÇÃO</TableHead>
                   </TableRow>
                 ) : (
                   <TableRow>
@@ -662,7 +703,7 @@ export default function RelatoriosPage() {
               <TableBody>
                 {filteredData.length === 0 ? (
                   <TableRow>
-                    <TableCell colSpan={viewMode === 'resumo' ? 6 : days.length + 8} className="text-center py-6 text-muted-foreground">
+                    <TableCell colSpan={viewMode === 'resumo' ? 7 : days.length + 8} className="text-center py-6 text-muted-foreground">
                       Nenhum dado encontrado para o período.
                     </TableCell>
                   </TableRow>
@@ -692,6 +733,18 @@ export default function RelatoriosPage() {
                           <TableCell className="text-right font-bold text-primary">
                             {diasTrabalhados.toString().replace('.', ',')}
                           </TableCell>
+                          <TableCell className="text-right">
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              onClick={() => openIndividualReportFor(item.id)}
+                              className="h-7 px-2 text-[11px] gap-1 text-primary border-primary/30 hover:bg-primary/10"
+                              title="Emitir Relatório Individual e Nota de Avaliação"
+                            >
+                              <Award className="h-3.5 w-3.5" />
+                              Avaliar
+                            </Button>
+                          </TableCell>
                         </TableRow>
                       );
                     } else {
@@ -703,7 +756,11 @@ export default function RelatoriosPage() {
 
                       return (
                         <TableRow key={item.id}>
-                          <TableCell className="sticky left-0 z-20 bg-background font-medium border-r truncate max-w-[250px]" title={item.name}>
+                          <TableCell
+                            className="sticky left-0 z-20 bg-background font-medium border-r truncate max-w-[250px] cursor-pointer hover:text-primary hover:underline"
+                            title={`${item.name} — Clique para abrir o Relatório Individual`}
+                            onClick={() => openIndividualReportFor(item.id)}
+                          >
                             {item.name}
                           </TableCell>
                           <TableCell className="border-r text-center text-xs truncate max-w-[120px]" title={item.role || "—"}>
@@ -856,6 +913,7 @@ export default function RelatoriosPage() {
               </TableBody>
             </Table>
           </div>
+          )}
         </CardContent>
       </Card>
 

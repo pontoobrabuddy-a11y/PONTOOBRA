@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useMemo, useEffect } from "react";
+import Link from "next/link";
 import { useStore, Employee, calculateMonthDsr } from "@/store/useStore";
 import { useDailyTeams } from "@/store/useDailyTeams";
 import {
@@ -45,6 +46,7 @@ import {
   XCircle,
   Clock,
   FileCheck2,
+  UserX,
 } from "lucide-react";
 
 interface IndividualEmployeeReportProps {
@@ -835,6 +837,20 @@ export function IndividualEmployeeReport({
                   Composição: 60% Ponto ({formatNumBr(evaluation.autoScore)}) + 40% Campo (
                   {formatNumBr(evaluation.fieldScore)})
                 </p>
+              )}
+              {evaluation.finalScore < 6.0 && selectedEmp.status === "ativo" && (
+                <div className="pt-2.5 mt-2 border-t border-red-200 dark:border-red-900/60 flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-bold text-red-700 dark:text-red-400">
+                    🚨 Sugestão: Avaliar Desligamento
+                  </span>
+                  <Link
+                    href={`/funcionarios?fireEmpId=${selectedEmp.id}`}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-red-600 hover:bg-red-700 text-white text-[11px] font-bold shadow-xs transition-colors shrink-0"
+                  >
+                    <UserX className="h-3.5 w-3.5" />
+                    Demitir
+                  </Link>
+                </div>
               )}
             </div>
           </CardContent>

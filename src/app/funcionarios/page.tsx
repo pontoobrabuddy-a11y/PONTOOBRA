@@ -424,6 +424,21 @@ export default function FuncionariosPage() {
     setActiveTab("desligamento");
   };
 
+  // Abrir automaticamente a aba de Desligamento quando vier do Radar de Desligamento (?fireEmpId=...)
+  const fireParamHandledRef = useRef(false);
+  useEffect(() => {
+    if (fireParamHandledRef.current || typeof window === "undefined" || employees.length === 0) return;
+    const params = new URLSearchParams(window.location.search);
+    const fireEmpId = params.get("fireEmpId");
+    if (fireEmpId) {
+      const target = employees.find((e) => e.id === fireEmpId);
+      if (target) {
+        fireParamHandledRef.current = true;
+        handleFire(target);
+      }
+    }
+  }, [employees]);
+
   // ─── Status badge ────────────────────────────────────────────────────────
 
   function StatusBadge({ status }: { status: string }) {

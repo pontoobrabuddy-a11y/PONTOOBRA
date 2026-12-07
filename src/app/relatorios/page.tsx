@@ -9,6 +9,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Download, FileText, Search, LayoutGrid, List, ArrowUpDown, Award } from "lucide-react";
 import { IndividualEmployeeReport } from "@/components/IndividualEmployeeReport";
+import { DismissalRadarCard } from "@/components/DismissalRadarCard";
 import ExcelJS from 'exceljs';
 import { saveAs } from 'file-saver';
 
@@ -563,6 +564,13 @@ export default function RelatoriosPage() {
           </Button>
         </div>
       </div>
+
+      {/* Pequena telinha com sugestão de desligamento baseada nas menores notas */}
+      <DismissalRadarCard
+        monthStr={monthStr}
+        companyFilter={companyFilter}
+        onOpenReport={openIndividualReportFor}
+      />
 
       <Card>
         <CardHeader>

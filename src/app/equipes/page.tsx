@@ -8,6 +8,7 @@ import {
   DailyTeamStatus,
   TempSubstitutionData,
   restoreTeamFromTempSubstitutions,
+  formatShortCommandName,
 } from "@/store/useDailyTeams";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -318,7 +319,7 @@ export default function EquipesPage() {
     teams
       .filter((t) => showHidden || !t.is_hidden)
       .forEach((t) => {
-        const sup = t.supervisor_name?.trim();
+        const sup = formatShortCommandName(t.supervisor_name);
         if (sup) {
           counts.set(sup, (counts.get(sup) || 0) + 1);
         } else {
@@ -343,7 +344,7 @@ export default function EquipesPage() {
       }
 
       if (selectedSupervisor !== "TODOS") {
-        const sup = team.supervisor_name?.trim() || "";
+        const sup = formatShortCommandName(team.supervisor_name);
         if (selectedSupervisor === "__SEM_ENCARREGADO__") {
           if (sup !== "") return false;
         } else if (sup !== selectedSupervisor) {
@@ -359,6 +360,8 @@ export default function EquipesPage() {
       if (team.location?.toLowerCase().includes(lower)) return true;
       if (team.engineer_name?.toLowerCase().includes(lower)) return true;
       if (team.supervisor_name?.toLowerCase().includes(lower)) return true;
+      if (formatShortCommandName(team.engineer_name).toLowerCase().includes(lower)) return true;
+      if (formatShortCommandName(team.supervisor_name).toLowerCase().includes(lower)) return true;
 
       const hasMember = team.employee_ids.some((id) => {
         const emp = employees.find((e) => e.id === id);
@@ -389,7 +392,7 @@ export default function EquipesPage() {
     >();
 
     filteredTeams.forEach((team) => {
-      const supRaw = team.supervisor_name?.trim() || "";
+      const supRaw = formatShortCommandName(team.supervisor_name);
       const hasSupervisor = Boolean(supRaw);
       const key = hasSupervisor ? supRaw : "__SEM_ENCARREGADO__";
       const label = hasSupervisor ? supRaw : "Sem Encarregado Definido";
@@ -413,7 +416,7 @@ export default function EquipesPage() {
       if (team.status === "concluida") grp.completedCount++;
       if (getTeamAbsentMembers(team).length > 0) grp.desfalcadasCount++;
 
-      const eng = team.engineer_name?.trim();
+      const eng = formatShortCommandName(team.engineer_name);
       if (eng && !grp.engineers.includes(eng)) {
         grp.engineers.push(eng);
       }
@@ -440,8 +443,8 @@ export default function EquipesPage() {
     > = {};
 
     filteredTeams.forEach((t) => {
-      const eng = t.engineer_name?.trim() || "Sem Engenheiro Atribuído";
-      const sup = t.supervisor_name?.trim() || "Sem Encarregado Atribuído";
+      const eng = formatShortCommandName(t.engineer_name) || "Sem Engenheiro Atribuído";
+      const sup = formatShortCommandName(t.supervisor_name) || "Sem Encarregado Atribuído";
       const key = `${eng} — ${sup}`;
 
       if (!groups[key]) {
@@ -518,8 +521,8 @@ export default function EquipesPage() {
     setTeamStatus(team.status);
     setNotes(team.notes || "");
     setIsHidden(Boolean(team.is_hidden));
-    setEngineerName(team.engineer_name || "");
-    setSupervisorName(team.supervisor_name || "");
+    setEngineerName(formatShortCommandName(team.engineer_name));
+    setSupervisorName(formatShortCommandName(team.supervisor_name));
     setParentTeamId(team.parent_team_id || "");
     setEmpModalSearch("");
     setDialogOpen(true);
@@ -548,8 +551,8 @@ export default function EquipesPage() {
         status: teamStatus,
         notes,
         is_hidden: isHidden,
-        engineer_name: engineerName,
-        supervisor_name: supervisorName,
+        engineer_name: formatShortCommandName(engineerName),
+        supervisor_name: formatShortCommandName(supervisorName),
         parent_team_id: parentTeamId,
         ...(membersChanged ? { temp_substitutions: undefined } : {}),
       });
@@ -563,8 +566,8 @@ export default function EquipesPage() {
         status: teamStatus,
         notes,
         is_hidden: isHidden,
-        engineer_name: engineerName,
-        supervisor_name: supervisorName,
+        engineer_name: formatShortCommandName(engineerName),
+        supervisor_name: formatShortCommandName(supervisorName),
         parent_team_id: parentTeamId,
       });
     }
@@ -737,10 +740,12 @@ export default function EquipesPage() {
   const historySupervisors = useMemo(() => {
     const set = new Set<string>();
     historyTeams.forEach((t) => {
-      if (t.supervisor_name?.trim()) set.add(t.supervisor_name.trim());
-      if (t.engineer_name?.trim()) set.add(t.engineer_name.trim());
+      const sup = formatShortCommandName(t.supervisor_name);
+      const eng = formatShortCommandName(t.engineer_name);
+      if (sup) set.add(sup);
+      if (eng) set.add(eng);
     });
-    return Array.from(set);
+    return Array.from(set).sort((a, b) => a.localeCompare(b, "pt-BR"));
   }, [historyTeams]);
 
   const filteredHistoryTeams = useMemo(() => {
@@ -754,7 +759,8 @@ export default function EquipesPage() {
 
       if (histSupervisor !== "TODOS") {
         const matchSup =
-          team.supervisor_name?.trim() === histSupervisor || team.engineer_name?.trim() === histSupervisor;
+          formatShortCommandName(team.supervisor_name) === histSupervisor ||
+          formatShortCommandName(team.engineer_name) === histSupervisor;
         if (!matchSup) return false;
       }
 
@@ -847,7 +853,7 @@ export default function EquipesPage() {
         team.name,
         members,
         team.engineer_name || team.supervisor_name
-          ? `${team.engineer_name || "-"} ➔ ${team.supervisor_name || "-"}`
+          ? `${formatShortCommandName(team.engineer_name) || "-"} ➔ ${formatShortCommandName(team.supervisor_name) || "-"}`
           : "-",
         statusStyles[team.status]?.label || team.status,
         team.notes || "-",
@@ -926,7 +932,7 @@ export default function EquipesPage() {
 
         text += `🔨 *${team.name}* ${team.is_hidden ? "*(Rotina)*" : ""}\n`;
         if (team.engineer_name || team.supervisor_name) {
-          text += `🔗 *Comando:* ${team.engineer_name || "-"} ➔ ${team.supervisor_name || "-"}\n`;
+          text += `🔗 *Comando:* ${formatShortCommandName(team.engineer_name) || "-"} ➔ ${formatShortCommandName(team.supervisor_name) || "-"}\n`;
         }
         text += `👥 *Integrantes:* ${memberNames || "Nenhum"}\n`;
         text += `📋 *Tarefa:* ${team.task_description || "Não especificada"}\n`;
@@ -1061,7 +1067,7 @@ export default function EquipesPage() {
 
       const hierarchyStr =
         team.engineer_name || team.supervisor_name
-          ? `${team.engineer_name || "-"} ➔ ${team.supervisor_name || "-"}`
+          ? `${formatShortCommandName(team.engineer_name) || "-"} ➔ ${formatShortCommandName(team.supervisor_name) || "-"}`
           : "-";
 
       const row = worksheet.addRow([
@@ -1199,9 +1205,9 @@ export default function EquipesPage() {
             <div className="flex flex-wrap items-center gap-1.5 text-[11px] bg-primary/5 dark:bg-primary/10 px-2 py-1 rounded-md border border-primary/20 text-foreground">
               <GitFork className="h-3.5 w-3.5 text-primary shrink-0" />
               <span className="font-semibold text-primary">Comando:</span>
-              <span>{team.engineer_name || "Eng. Responsável"}</span>
+              <span>{formatShortCommandName(team.engineer_name) || "Eng. Responsável"}</span>
               <span className="text-muted-foreground">➔</span>
-              <span className="font-semibold">{team.supervisor_name || "Encarregado"}</span>
+              <span className="font-semibold">{formatShortCommandName(team.supervisor_name) || "Encarregado"}</span>
               {parentTeam && (
                 <>
                   <span className="text-muted-foreground">• Vinculada a:</span>
@@ -2090,10 +2096,14 @@ export default function EquipesPage() {
                           <td className="py-3 px-3">
                             {team.engineer_name || team.supervisor_name ? (
                               <div className="text-[11px] space-y-0.5">
-                                <div className="font-medium text-foreground">{team.engineer_name || "-"}</div>
+                                <div className="font-medium text-foreground">
+                                  {formatShortCommandName(team.engineer_name) || "-"}
+                                </div>
                                 <div className="text-muted-foreground flex items-center gap-1">
                                   <span>➔</span>
-                                  <span className="font-semibold text-primary">{team.supervisor_name || "-"}</span>
+                                  <span className="font-semibold text-primary">
+                                    {formatShortCommandName(team.supervisor_name) || "-"}
+                                  </span>
                                 </div>
                               </div>
                             ) : (
@@ -2349,10 +2359,10 @@ export default function EquipesPage() {
                     {engenheirosList.length > 0 && (
                       <optgroup label="Engenheiros Cadastrados">
                         {engenheirosList.map((emp) => {
-                          const label = emp.nickname ? `${emp.name} (${emp.nickname})` : emp.name;
+                          const shortLabel = formatShortCommandName(emp.name);
                           return (
-                            <option key={emp.id} value={label}>
-                              {label} — {emp.role}
+                            <option key={emp.id} value={shortLabel}>
+                              {shortLabel} — {emp.role}
                             </option>
                           );
                         })}
@@ -2367,10 +2377,10 @@ export default function EquipesPage() {
                       {activeEmployees
                         .filter((e) => !(e.role || "").toLowerCase().includes("eng"))
                         .map((emp) => {
-                          const label = emp.nickname ? `${emp.name} (${emp.nickname})` : emp.name;
+                          const shortLabel = formatShortCommandName(emp.name);
                           return (
-                            <option key={emp.id} value={label}>
-                              {label} — {emp.role}
+                            <option key={emp.id} value={shortLabel}>
+                              {shortLabel} — {emp.role}
                             </option>
                           );
                         })}
@@ -2378,9 +2388,7 @@ export default function EquipesPage() {
                     {engineerName &&
                       !["Engenheiro 01", "Engenheiro 02", "Engenheiro 03"].includes(engineerName) &&
                       !activeEmployees.some(
-                        (e) =>
-                          (e.nickname ? `${e.name} (${e.nickname})` : e.name) === engineerName ||
-                          e.name === engineerName
+                        (e) => formatShortCommandName(e.name) === engineerName
                       ) && <option value={engineerName}>{engineerName} (Personalizado)</option>}
                   </select>
                 </div>
@@ -2400,10 +2408,10 @@ export default function EquipesPage() {
                     {encarregadosList.prioritarios.length > 0 && (
                       <optgroup label="Encarregados & Mestres">
                         {encarregadosList.prioritarios.map((emp) => {
-                          const label = emp.nickname ? `${emp.name} (${emp.nickname})` : emp.name;
+                          const shortLabel = formatShortCommandName(emp.name);
                           return (
-                            <option key={emp.id} value={label}>
-                              {label} — {emp.role}
+                            <option key={emp.id} value={shortLabel}>
+                              {shortLabel} — {emp.role}
                             </option>
                           );
                         })}
@@ -2416,10 +2424,10 @@ export default function EquipesPage() {
                     </optgroup>
                     <optgroup label="Todos os Funcionários">
                       {encarregadosList.outros.map((emp) => {
-                        const label = emp.nickname ? `${emp.name} (${emp.nickname})` : emp.name;
+                        const shortLabel = formatShortCommandName(emp.name);
                         return (
-                          <option key={emp.id} value={label}>
-                            {label} — {emp.role}
+                          <option key={emp.id} value={shortLabel}>
+                            {shortLabel} — {emp.role}
                           </option>
                         );
                       })}
@@ -2427,9 +2435,7 @@ export default function EquipesPage() {
                     {supervisorName &&
                       !["Encarregado 01", "Encarregado 02", "Encarregado 03"].includes(supervisorName) &&
                       !activeEmployees.some(
-                        (e) =>
-                          (e.nickname ? `${e.name} (${e.nickname})` : e.name) === supervisorName ||
-                          e.name === supervisorName
+                        (e) => formatShortCommandName(e.name) === supervisorName
                       ) && <option value={supervisorName}>{supervisorName} (Personalizado)</option>}
                   </select>
                 </div>
@@ -3120,8 +3126,10 @@ export default function EquipesPage() {
                           <td className="py-2.5 px-3 text-[11px]">
                             {item.engineer_name || item.supervisor_name ? (
                               <div>
-                                <div>{item.engineer_name || "-"}</div>
-                                <div className="text-primary font-semibold">➔ {item.supervisor_name || "-"}</div>
+                                <div>{formatShortCommandName(item.engineer_name) || "-"}</div>
+                                <div className="text-primary font-semibold">
+                                  ➔ {formatShortCommandName(item.supervisor_name) || "-"}
+                                </div>
                               </div>
                             ) : (
                               "-"

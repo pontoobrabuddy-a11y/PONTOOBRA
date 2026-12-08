@@ -3,7 +3,7 @@
 import { useState, useEffect, useMemo } from "react";
 import Link from "next/link";
 import { useStore, parseAttendanceObservation } from "@/store/useStore";
-import { useDailyTeams, DailyTeam } from "@/store/useDailyTeams";
+import { useDailyTeams, DailyTeam, formatShortCommandName } from "@/store/useDailyTeams";
 import {
   RdoTempPhoto,
   compressPhotoFile,
@@ -322,7 +322,7 @@ export default function RdoPage() {
     const counts = new Map<string, number>();
     let withoutSupervisor = 0;
     visibleTeams.forEach((t) => {
-      const sup = t.supervisor_name?.trim();
+      const sup = formatShortCommandName(t.supervisor_name);
       if (sup) {
         counts.set(sup, (counts.get(sup) || 0) + 1);
       } else {
@@ -342,7 +342,7 @@ export default function RdoPage() {
       if (filterMode === "fotografadas" && count === 0) return false;
 
       if (selectedSupervisor !== "TODOS") {
-        const sup = team.supervisor_name?.trim() || "";
+        const sup = formatShortCommandName(team.supervisor_name);
         if (selectedSupervisor === "__SEM_ENCARREGADO__") {
           if (sup !== "") return false;
         } else if (sup !== selectedSupervisor) {
@@ -356,6 +356,8 @@ export default function RdoPage() {
       if ((taskOverrides[team.id] ?? team.task_description).toLowerCase().includes(q)) return true;
       if (team.location?.toLowerCase().includes(q)) return true;
       if (team.supervisor_name?.toLowerCase().includes(q)) return true;
+      if (formatShortCommandName(team.supervisor_name).toLowerCase().includes(q)) return true;
+      if (formatShortCommandName(team.engineer_name).toLowerCase().includes(q)) return true;
 
       return team.employee_ids.some((id) => {
         const emp = employees.find((e) => e.id === id);
@@ -379,7 +381,7 @@ export default function RdoPage() {
     >();
 
     filteredTeams.forEach((team) => {
-      const supRaw = team.supervisor_name?.trim() || "";
+      const supRaw = formatShortCommandName(team.supervisor_name);
       const hasSupervisor = Boolean(supRaw);
       const key = hasSupervisor ? supRaw : "__SEM_ENCARREGADO__";
       const label = hasSupervisor ? supRaw : "Sem Encarregado Definido";
@@ -399,7 +401,7 @@ export default function RdoPage() {
       const grp = map.get(key)!;
       grp.teams.push(team);
 
-      const eng = team.engineer_name?.trim();
+      const eng = formatShortCommandName(team.engineer_name);
       if (eng && !grp.engineers.includes(eng)) {
         grp.engineers.push(eng);
       }
@@ -497,8 +499,8 @@ export default function RdoPage() {
 
     const orderedTeams = groupBySupervisor
       ? [...visibleTeams].sort((a, b) => {
-          const supA = a.supervisor_name?.trim() || "";
-          const supB = b.supervisor_name?.trim() || "";
+          const supA = formatShortCommandName(a.supervisor_name);
+          const supB = formatShortCommandName(b.supervisor_name);
           if (supA && !supB) return -1;
           if (!supA && supB) return 1;
           const cmp = supA.localeCompare(supB, "pt-BR");
@@ -518,16 +520,18 @@ export default function RdoPage() {
         .filter(Boolean)
         .join(", ");
 
+      const shortEng = formatShortCommandName(team.engineer_name);
+      const shortSup = formatShortCommandName(team.supervisor_name);
       const commandParts: string[] = [];
-      if (team.engineer_name) commandParts.push(team.engineer_name);
-      if (team.supervisor_name) commandParts.push(team.supervisor_name);
+      if (shortEng) commandParts.push(shortEng);
+      if (shortSup) commandParts.push(shortSup);
 
       sections.push({
         id: team.id,
         name: team.name,
         membersText,
         commandText: commandParts.join(" -> "),
-        supervisorGroup: team.supervisor_name?.trim() || "Sem Encarregado Definido",
+        supervisorGroup: shortSup || "Sem Encarregado Definido",
         location: team.location || "",
         taskDescription: taskOverrides[team.id] ?? team.task_description ?? "",
         statusLabel: STATUS_LABELS[team.status] || "Em Andamento",
@@ -663,8 +667,10 @@ export default function RdoPage() {
                 {(team.engineer_name || team.supervisor_name) && (
                   <span className="flex items-center gap-1">
                     <GitFork className="h-3.5 w-3.5 text-primary shrink-0" />
-                    {team.engineer_name || "—"} ➔{" "}
-                    <strong className="text-foreground">{team.supervisor_name || "—"}</strong>
+                    {formatShortCommandName(team.engineer_name) || "—"} ➔{" "}
+                    <strong className="text-foreground">
+                      {formatShortCommandName(team.supervisor_name) || "—"}
+                    </strong>
                   </span>
                 )}
               </div>

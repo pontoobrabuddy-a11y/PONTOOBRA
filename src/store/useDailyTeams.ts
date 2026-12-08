@@ -74,6 +74,55 @@ const saveLocalTeams = (teams: DailyTeam[]) => {
   }
 };
 
+const PORTUGUESE_CONNECTORS = new Set(['da', 'de', 'do', 'das', 'dos', 'e']);
+
+const toTitleWord = (word: string, forceCapitalize = false): string => {
+  const lower = word.toLowerCase();
+  if (!forceCapitalize && PORTUGUESE_CONNECTORS.has(lower)) return lower;
+  return lower.charAt(0).toUpperCase() + lower.slice(1);
+};
+
+/**
+ * Simplifica nomes completos de Engenheiros/Encarregados para Nome + Sobrenome.
+ * Ex: "LUAN VASCONCELOS DE OLIVEIRA (Luan)" -> "Luan Vasconcelos"
+ * Ex: "LUCAS LIMA DOS SANTOS" -> "Lucas Lima"
+ * Ex: "SAMUEL MAX PEREIRA" -> "Samuel Max"
+ */
+export function formatShortCommandName(raw?: string | null): string {
+  const trimmed = (raw || '').trim();
+  if (!trimmed) return '';
+
+  // Remove apelido entre parênteses no final, se houver
+  const withoutParens = trimmed.replace(/\s*\([^)]*\)\s*$/g, '').trim();
+  const tokens = withoutParens.split(/\s+/).filter(Boolean);
+  if (tokens.length === 0) return '';
+
+  // Preserva prefixo "Eng." se existir
+  let prefix = '';
+  let startIdx = 0;
+  if (/^eng\.?$/i.test(tokens[0]) && tokens.length > 1) {
+    prefix = 'Eng. ';
+    startIdx = 1;
+  }
+
+  const nameTokens = tokens.slice(startIdx);
+  if (nameTokens.length === 0) return trimmed;
+  if (nameTokens.length === 1) {
+    return `${prefix}${toTitleWord(nameTokens[0], true)}`;
+  }
+
+  // Se o 2º termo for conector ("da", "de", "do", etc.), inclui o 3º termo também
+  const secondLower = nameTokens[1].toLowerCase();
+  const takeCount =
+    PORTUGUESE_CONNECTORS.has(secondLower) && nameTokens.length >= 3 ? 3 : 2;
+
+  const shortParts = nameTokens
+    .slice(0, takeCount)
+    .map((w, idx) => toTitleWord(w, idx === 0));
+
+  return `${prefix}${shortParts.join(' ')}`;
+}
+
 const TEMP_SUB_PREFIX = '[[TEMP_SUB:';
 const TEMP_SUB_SUFFIX = ']]';
 

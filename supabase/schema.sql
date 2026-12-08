@@ -4,7 +4,7 @@
 CREATE TYPE public.employee_status AS ENUM ('ativo', 'inativo');
 
 -- Enum for attendance status
-CREATE TYPE public.attendance_status AS ENUM ('presence', 'absence', 'justified_absence', 'half_presence', 'suspension');
+CREATE TYPE public.attendance_status AS ENUM ('presence', 'absence', 'justified_absence', 'half_presence', 'suspension', 'holiday');
 
 -- Teams
 CREATE TABLE public.teams (

@@ -32,7 +32,7 @@ export interface Employee {
   photo_url?: string | null;
 }
 
-export type Status = "presence" | "absence" | "justified_absence" | "half_presence" | "suspension" | null;
+export type Status = "presence" | "absence" | "justified_absence" | "half_presence" | "suspension" | "holiday" | null;
 
 export interface AttendanceRecord {
   status: Status;
@@ -41,24 +41,41 @@ export interface AttendanceRecord {
 }
 
 const DSR_TAG = "[DSR]";
+const HOLIDAY_TAG = "[FERIADO]";
 
 export function parseAttendanceObservation(rawObs?: string | null, rawDsr?: boolean): {
   observation?: string;
   discount_dsr: boolean;
+  is_holiday: boolean;
 } {
   const str = (rawObs || "").trim();
-  const hasTag = str.startsWith(DSR_TAG) || str.includes(DSR_TAG);
-  const cleanObs = str.replace(/\[DSR\]\s*/g, "").trim();
+  const hasDsrTag = str.startsWith(DSR_TAG) || str.includes(DSR_TAG);
+  const hasHolidayTag = str.startsWith(HOLIDAY_TAG) || str.includes(HOLIDAY_TAG);
+  const cleanObs = str
+    .replace(/\[DSR\]\s*/g, "")
+    .replace(/\[FERIADO\]\s*/g, "")
+    .trim();
   return {
     observation: cleanObs || undefined,
-    discount_dsr: Boolean(rawDsr) || hasTag,
+    discount_dsr: Boolean(rawDsr) || hasDsrTag,
+    is_holiday: hasHolidayTag,
   };
 }
 
-export function serializeAttendanceObservation(observation?: string, discount_dsr?: boolean): string | null {
-  const cleanObs = (observation || "").replace(/\[DSR\]\s*/g, "").trim();
-  if (discount_dsr) {
-    return cleanObs ? `${DSR_TAG} ${cleanObs}` : DSR_TAG;
+export function serializeAttendanceObservation(
+  observation?: string,
+  discount_dsr?: boolean,
+  is_holiday?: boolean
+): string | null {
+  const cleanObs = (observation || "")
+    .replace(/\[DSR\]\s*/g, "")
+    .replace(/\[FERIADO\]\s*/g, "")
+    .trim();
+  const tags: string[] = [];
+  if (is_holiday) tags.push(HOLIDAY_TAG);
+  if (discount_dsr) tags.push(DSR_TAG);
+  if (tags.length > 0) {
+    return cleanObs ? `${tags.join(" ")} ${cleanObs}` : tags.join(" ");
   }
   return cleanObs || null;
 }
@@ -252,10 +269,12 @@ export const useStore = create<AppState>()((set, get) => ({
           attendanceRecord[item.date] = {};
         }
         const parsed = parseAttendanceObservation(item.observation, item.discount_dsr);
+        const resolvedStatus: Status =
+          item.status === 'holiday' || parsed.is_holiday ? 'holiday' : (item.status as Status);
         attendanceRecord[item.date][item.employee_id] = {
-          status: item.status as Status,
+          status: resolvedStatus,
           observation: parsed.observation,
-          discount_dsr: parsed.discount_dsr
+          discount_dsr: resolvedStatus === 'holiday' ? false : parsed.discount_dsr
         };
       });
     }
@@ -304,6 +323,7 @@ export const useStore = create<AppState>()((set, get) => ({
     const normalizedData: Record<string, AttendanceRecord> = {};
     const upserts = Object.keys(data).map(employeeId => {
       const rec = data[employeeId];
+      const isHoliday = rec.status === 'holiday';
       const canHaveDsr = rec.status === 'absence' || rec.status === 'half_presence' || rec.status === 'suspension';
       const discountDsr = canHaveDsr ? Boolean(rec.discount_dsr) : false;
       const parsed = parseAttendanceObservation(rec.observation, discountDsr);
@@ -315,8 +335,9 @@ export const useStore = create<AppState>()((set, get) => ({
       return {
         date,
         employee_id: employeeId,
-        status: rec.status,
-        observation: serializeAttendanceObservation(parsed.observation, discountDsr)
+        // Mantém compatibilidade com o ENUM attendance_status do Supabase sem exigir migração SQL
+        status: isHoliday ? 'justified_absence' : rec.status,
+        observation: serializeAttendanceObservation(parsed.observation, discountDsr, isHoliday)
       };
     });
 

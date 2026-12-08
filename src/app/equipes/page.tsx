@@ -265,6 +265,8 @@ export default function EquipesPage() {
       return { label: "Justificada", color: "bg-yellow-500 text-white", isAbsent: true, isPresent: false };
     if (status === "suspension")
       return { label: "Suspensão", color: "bg-slate-700 text-white", isAbsent: true, isPresent: false };
+    if (status === "holiday")
+      return { label: "Feriado", color: "bg-sky-500 text-white", isAbsent: false, isPresent: false };
     return {
       label: "Sem registro",
       color: "bg-slate-200 text-slate-700 dark:bg-slate-800 dark:text-slate-300",

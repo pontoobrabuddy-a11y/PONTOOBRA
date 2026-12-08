@@ -1226,6 +1226,9 @@ export function IndividualEmployeeReport({
                   } else if (cell.status === "suspension") {
                     boxClass = "bg-slate-800 border-slate-900 text-white";
                     shortLabel = "S";
+                  } else if (cell.status === "holiday") {
+                    boxClass = "bg-sky-100 border-sky-300 text-sky-800 dark:bg-sky-950/40 dark:border-sky-800 dark:text-sky-300";
+                    shortLabel = "FE";
                   }
 
                   return (

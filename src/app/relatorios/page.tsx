@@ -122,6 +122,7 @@ export default function RelatoriosPage() {
     if (status === 'justified_absence') return { label: 'Falta Justificada', short: 'FJ' };
     if (status === 'half_presence') return { label: 'Meia Presença', short: 'M' };
     if (status === 'suspension') return { label: 'Suspensão', short: 'S' };
+    if (status === 'holiday') return { label: 'Feriado', short: 'FE' };
     return { label: 'Sem registro', short: '' };
   };
 
@@ -499,6 +500,10 @@ export default function RelatoriosPage() {
             cell.value = 'S';
             cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFD9D9D9' } };
             cell.font = { color: { argb: 'FF000000' }, name: 'Calibri', size: 10 };
+          } else if (status === 'holiday') {
+            cell.value = 'FER';
+            cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFDCEEFB' } };
+            cell.font = { bold: true, color: { argb: 'FF0369A1' }, name: 'Calibri', size: 10 };
           }
         }
       });
@@ -848,6 +853,11 @@ export default function RelatoriosPage() {
                               text = 'S';
                               textClass = 'text-gray-700 dark:text-gray-300';
                               statusLabel = 'Suspensão';
+                            } else if (status === 'holiday') {
+                              bg = 'bg-sky-100 dark:bg-sky-900/30';
+                              text = 'FE';
+                              textClass = 'text-sky-700 dark:text-sky-300';
+                              statusLabel = 'Feriado';
                             }
 
                             if (!isDsrSaturday && hasDsrOnThisAbsence) {
@@ -954,6 +964,8 @@ export default function RelatoriosPage() {
                   ? 'bg-orange-500/20 text-orange-300 border border-orange-500/40'
                   : hoveredCell.statusShort === 'S'
                   ? 'bg-slate-600 text-slate-200'
+                  : hoveredCell.statusShort === 'FE'
+                  ? 'bg-sky-500/20 text-sky-300 border border-sky-500/40'
                   : 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
               }`}
             >

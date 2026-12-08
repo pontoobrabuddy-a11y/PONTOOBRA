@@ -28,6 +28,7 @@ const statusConfig = {
   justified_absence: { label: "Justificada", short: "FJ", color: "bg-yellow-500 hover:bg-yellow-600 text-white border-yellow-600", dot: "bg-yellow-500" },
   half_presence: { label: "Meia Pres.", short: "M", color: "bg-orange-500 hover:bg-orange-600 text-white border-orange-600", dot: "bg-orange-500" },
   suspension: { label: "Suspensão", short: "S", color: "bg-gray-800 hover:bg-gray-900 text-white border-gray-900 dark:bg-gray-700 dark:hover:bg-gray-600", dot: "bg-gray-800 dark:bg-gray-400" },
+  holiday: { label: "Feriado", short: "FE", color: "bg-sky-500 hover:bg-sky-600 text-white border-sky-600", dot: "bg-sky-500" },
 };
 
 function formatDateBr(isoDate?: string): string {
@@ -931,6 +932,10 @@ export default function ApontamentoPage() {
                 <div className="w-2 h-2 rounded-full bg-emerald-500 mr-2" />
                 Todos Presentes
               </Button>
+              <Button variant="outline" size="sm" onClick={() => markAllAs('holiday')} className="text-sky-600 border-sky-200 hover:bg-sky-50">
+                <div className="w-2 h-2 rounded-full bg-sky-500 mr-2" />
+                Todos Feriado
+              </Button>
             </div>
           </div>
 
@@ -1125,7 +1130,7 @@ export default function ApontamentoPage() {
                   </div>
                   
                   {/* Grid de botões mobile-first */}
-                  <div className="grid grid-cols-5 gap-1 md:gap-2 w-full">
+                  <div className="grid grid-cols-6 gap-1 md:gap-2 w-full">
                     {(Object.keys(statusConfig) as Status[]).map((status) => {
                       if (!status) return null;
                       const config = statusConfig[status];

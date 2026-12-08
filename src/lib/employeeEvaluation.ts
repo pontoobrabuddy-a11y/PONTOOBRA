@@ -179,6 +179,8 @@ function getStatusInfo(status: Status): { label: string; short: string } {
       return { label: "Meia Presença", short: "M" };
     case "suspension":
       return { label: "Suspensão", short: "S" };
+    case "holiday":
+      return { label: "Feriado", short: "FE" };
     default:
       return { label: "Sem registro", short: "-" };
   }
@@ -285,7 +287,7 @@ export function evaluateEmployee(
     const raw = attendance[dateStr]?.[emp.id];
     if (!raw) return;
     const status: Status = typeof raw === "string" ? (raw as Status) : raw.status;
-    if (!status) return;
+    if (!status || status === "holiday") return;
 
     const obs = typeof raw === "object" && raw.observation ? raw.observation.trim() : "";
     const isDsrTrigger = typeof raw === "object" ? Boolean(raw.discount_dsr) : false;

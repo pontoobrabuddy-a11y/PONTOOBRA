@@ -39,7 +39,10 @@ import {
   ArrowLeftRight,
   AlertTriangle,
   UserX,
-  UserPlus
+  UserPlus,
+  UserCheck,
+  ChevronDown,
+  ChevronRight
 } from "lucide-react";
 
 const TASK_PRESETS = [
@@ -123,10 +126,35 @@ export default function EquipesPage() {
   const [date, setDate] = useState<string>(() => getLocalDateString(0));
   const [searchTerm, setSearchTerm] = useState("");
   const [statusFilter, setStatusFilter] = useState<string>("todos");
+  const [selectedSupervisor, setSelectedSupervisor] = useState<string>("TODOS");
   const [showHidden, setShowHidden] = useState<boolean>(false);
   const [groupByHierarchy, setGroupByHierarchy] = useState<boolean>(false);
+  const [groupBySupervisor, setGroupBySupervisor] = useState<boolean>(() => {
+    if (typeof window !== "undefined") {
+      return localStorage.getItem("ponto_equipes_group_by_supervisor") === "true";
+    }
+    return false;
+  });
+  const [collapsedSupervisors, setCollapsedSupervisors] = useState<Record<string, boolean>>({});
   const [copiedFeedback, setCopiedFeedback] = useState(false);
   const [feedbackMsg, setFeedbackMsg] = useState<string | null>(null);
+
+  const toggleGroupBySupervisor = () => {
+    setGroupBySupervisor((prev) => {
+      const next = !prev;
+      if (next) setGroupByHierarchy(false);
+      if (typeof window !== "undefined") {
+        try {
+          localStorage.setItem("ponto_equipes_group_by_supervisor", String(next));
+        } catch {}
+      }
+      return next;
+    });
+  };
+
+  const toggleSupervisorCollapse = (supKey: string) => {
+    setCollapsedSupervisors((prev) => ({ ...prev, [supKey]: !prev[supKey] }));
+  };
 
   // View Mode: Cards vs Lista
   const [viewMode, setViewMode] = useState<"cards" | "lista">(() => {
@@ -276,6 +304,26 @@ export default function EquipesPage() {
   const completedCount = teams.filter((t) => t.status === "concluida").length;
   const pendingOrProgressCount = totalTeams - completedCount;
 
+  // Available supervisors for quick filter dropdown
+  const availableSupervisors = useMemo(() => {
+    const counts = new Map<string, number>();
+    let withoutSupervisor = 0;
+    teams
+      .filter((t) => showHidden || !t.is_hidden)
+      .forEach((t) => {
+        const sup = t.supervisor_name?.trim();
+        if (sup) {
+          counts.set(sup, (counts.get(sup) || 0) + 1);
+        } else {
+          withoutSupervisor++;
+        }
+      });
+    const list = Array.from(counts.entries())
+      .sort((a, b) => a[0].localeCompare(b[0], "pt-BR"))
+      .map(([name, count]) => ({ name, count }));
+    return { list, withoutSupervisor };
+  }, [teams, showHidden]);
+
   // Filtered teams list
   const filteredTeams = useMemo(() => {
     return teams.filter((team) => {
@@ -285,6 +333,15 @@ export default function EquipesPage() {
         if (getTeamAbsentMembers(team).length === 0) return false;
       } else if (statusFilter !== "todos" && team.status !== statusFilter) {
         return false;
+      }
+
+      if (selectedSupervisor !== "TODOS") {
+        const sup = team.supervisor_name?.trim() || "";
+        if (selectedSupervisor === "__SEM_ENCARREGADO__") {
+          if (sup !== "") return false;
+        } else if (sup !== selectedSupervisor) {
+          return false;
+        }
       }
 
       if (!searchTerm) return true;
@@ -306,7 +363,61 @@ export default function EquipesPage() {
       });
       return hasMember;
     });
-  }, [teams, showHidden, statusFilter, searchTerm, employees, todayAttendance]);
+  }, [teams, showHidden, statusFilter, selectedSupervisor, searchTerm, employees, todayAttendance]);
+
+  // Grouped strictly by Encarregado (Supervisor)
+  const groupedBySupervisor = useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        key: string;
+        supervisorName: string;
+        hasSupervisor: boolean;
+        engineers: string[];
+        teams: DailyTeam[];
+        totalWorkers: number;
+        completedCount: number;
+        desfalcadasCount: number;
+      }
+    >();
+
+    filteredTeams.forEach((team) => {
+      const supRaw = team.supervisor_name?.trim() || "";
+      const hasSupervisor = Boolean(supRaw);
+      const key = hasSupervisor ? supRaw : "__SEM_ENCARREGADO__";
+      const label = hasSupervisor ? supRaw : "Sem Encarregado Definido";
+
+      if (!map.has(key)) {
+        map.set(key, {
+          key,
+          supervisorName: label,
+          hasSupervisor,
+          engineers: [],
+          teams: [],
+          totalWorkers: 0,
+          completedCount: 0,
+          desfalcadasCount: 0,
+        });
+      }
+
+      const grp = map.get(key)!;
+      grp.teams.push(team);
+      grp.totalWorkers += team.employee_ids.length;
+      if (team.status === "concluida") grp.completedCount++;
+      if (getTeamAbsentMembers(team).length > 0) grp.desfalcadasCount++;
+
+      const eng = team.engineer_name?.trim();
+      if (eng && !grp.engineers.includes(eng)) {
+        grp.engineers.push(eng);
+      }
+    });
+
+    return Array.from(map.values()).sort((a, b) => {
+      if (a.hasSupervisor && !b.hasSupervisor) return -1;
+      if (!a.hasSupervisor && b.hasSupervisor) return 1;
+      return a.supervisorName.localeCompare(b.supervisorName, "pt-BR");
+    });
+  }, [filteredTeams, todayAttendance, employees]);
 
   // Grouped by Hierarchy (Engenheiro ➔ Encarregado)
   const groupedHierarchy = useMemo(() => {
@@ -1298,7 +1409,11 @@ export default function EquipesPage() {
           <Button
             variant={groupByHierarchy ? "default" : "outline"}
             size="sm"
-            onClick={() => setGroupByHierarchy(!groupByHierarchy)}
+            onClick={() => {
+              const next = !groupByHierarchy;
+              setGroupByHierarchy(next);
+              if (next) setGroupBySupervisor(false);
+            }}
             className={`gap-1.5 text-xs h-9 font-medium transition-all ${
               groupByHierarchy ? "bg-primary text-primary-foreground shadow-xs" : "text-muted-foreground"
             }`}
@@ -1463,7 +1578,7 @@ export default function EquipesPage() {
         {/* Teams List (2 cols on lg) */}
         <div className="lg:col-span-2 space-y-4">
           {/* Filter Bar */}
-          <div className="flex flex-col sm:flex-row items-center gap-3 print:hidden">
+          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 print:hidden">
             <div className="relative flex-1 w-full">
               <Search className="absolute left-3 top-2.5 h-4 w-4 text-muted-foreground" />
               <Input
@@ -1473,7 +1588,41 @@ export default function EquipesPage() {
                 className="pl-9 h-9 text-xs"
               />
             </div>
-            <div className="flex items-center gap-2 w-full sm:w-auto">
+            <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+              <Button
+                variant={groupBySupervisor ? "default" : "outline"}
+                size="sm"
+                onClick={toggleGroupBySupervisor}
+                className={`h-9 text-xs gap-1.5 font-semibold ${
+                  groupBySupervisor ? "bg-primary text-primary-foreground shadow-xs" : ""
+                }`}
+                title="Agrupar equipes por Encarregado"
+              >
+                <UserCheck className="h-3.5 w-3.5" />
+                Por Encarregado
+              </Button>
+
+              {availableSupervisors.list.length > 0 && (
+                <select
+                  value={selectedSupervisor}
+                  onChange={(e) => setSelectedSupervisor(e.target.value)}
+                  aria-label="Filtrar por encarregado"
+                  className="h-9 px-2.5 rounded-lg border border-input bg-background text-xs font-medium focus:outline-none focus:ring-2 focus:ring-ring"
+                >
+                  <option value="TODOS">Todos Encarregados</option>
+                  {availableSupervisors.list.map((sup) => (
+                    <option key={sup.name} value={sup.name}>
+                      {sup.name} ({sup.count})
+                    </option>
+                  ))}
+                  {availableSupervisors.withoutSupervisor > 0 && (
+                    <option value="__SEM_ENCARREGADO__">
+                      Sem Encarregado ({availableSupervisors.withoutSupervisor})
+                    </option>
+                  )}
+                </select>
+              )}
+
               <select
                 value={statusFilter}
                 onChange={(e) => setStatusFilter(e.target.value)}
@@ -1500,9 +1649,22 @@ export default function EquipesPage() {
               <p className="text-xs text-muted-foreground max-w-sm mx-auto">
                 {hiddenTeamsCount > 0 && !showHidden
                   ? `Existem ${hiddenTeamsCount} equipe(s) oculta(s) nesta data. Clique em "Ver Ocultas" acima para exibi-las.`
-                  : "Crie duplas ou grupos com os funcionários cadastrados ou repita a última escala válida."}
+                  : "Crie duplas ou grupos com os funcionários cadastrados ou limpe os filtros atuais."}
               </p>
               <div className="pt-2 flex flex-wrap justify-center gap-2">
+                {(searchTerm || statusFilter !== "todos" || selectedSupervisor !== "TODOS") && (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => {
+                      setSearchTerm("");
+                      setStatusFilter("todos");
+                      setSelectedSupervisor("TODOS");
+                    }}
+                  >
+                    Limpar Filtros
+                  </Button>
+                )}
                 <Button size="sm" onClick={() => handleOpenNewDialog()}>
                   <Plus className="h-4 w-4 mr-1" />
                   Criar Primeira Equipe
@@ -1519,6 +1681,152 @@ export default function EquipesPage() {
                 )}
               </div>
             </Card>
+          ) : groupBySupervisor ? (
+            /* GROUPED BY ENCARREGADO VIEW */
+            <div className="space-y-4">
+              {groupedBySupervisor.map((group) => {
+                const isCollapsed = Boolean(collapsedSupervisors[group.key]);
+                return (
+                  <div
+                    key={group.key}
+                    className="rounded-xl border bg-muted/15 overflow-hidden shadow-xs"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => toggleSupervisorCollapse(group.key)}
+                      className="w-full px-4 py-3 bg-muted/40 hover:bg-muted/60 border-b flex items-center justify-between gap-3 text-left transition-colors cursor-pointer"
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <div className="h-9 w-9 rounded-lg bg-primary/10 text-primary flex items-center justify-center shrink-0">
+                          <UserCheck className="h-4 w-4" />
+                        </div>
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="font-bold text-sm sm:text-base text-foreground truncate">
+                              {group.supervisorName}
+                            </span>
+                            {group.engineers.length > 0 && (
+                              <span className="text-[11px] text-muted-foreground">
+                                (Eng.: {group.engineers.join(", ")})
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-[11px] text-muted-foreground">
+                            {group.teams.length} equipe{group.teams.length !== 1 ? "s" : ""} •{" "}
+                            {group.totalWorkers} trabalhador{group.totalWorkers !== 1 ? "es" : ""}
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-2 shrink-0">
+                        {group.desfalcadasCount > 0 && (
+                          <Badge
+                            variant="outline"
+                            className="bg-red-50 text-red-700 border-red-300 text-[10px] py-0.5 px-2"
+                          >
+                            {group.desfalcadasCount} desfalcada{group.desfalcadasCount !== 1 ? "s" : ""}
+                          </Badge>
+                        )}
+                        <Badge variant="outline" className="bg-background text-foreground text-[10px] py-0.5 px-2">
+                          {group.completedCount}/{group.teams.length} concluídas
+                        </Badge>
+                        {isCollapsed ? (
+                          <ChevronRight className="h-4 w-4 text-muted-foreground print:hidden" />
+                        ) : (
+                          <ChevronDown className="h-4 w-4 text-muted-foreground print:hidden" />
+                        )}
+                      </div>
+                    </button>
+
+                    {!isCollapsed && (
+                      <div className="p-3 sm:p-4">
+                        {viewMode === "cards" ? (
+                          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                            {group.teams.map((team) => renderTeamCard(team))}
+                          </div>
+                        ) : (
+                          <div className="divide-y border rounded-lg overflow-hidden bg-background">
+                            {group.teams.map((team) => {
+                              const config = statusStyles[team.status] || statusStyles.em_andamento;
+                              const absentMembers = getTeamAbsentMembers(team);
+                              return (
+                                <div
+                                  key={team.id}
+                                  className="p-3 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 hover:bg-muted/30"
+                                >
+                                  <div className="flex-1 min-w-0">
+                                    <div className="flex items-center gap-2 flex-wrap">
+                                      <span className="font-bold text-sm text-foreground">{team.name}</span>
+                                      <button
+                                        onClick={() => toggleTeamStatus(team.id)}
+                                        className={`text-[10px] font-semibold px-2 py-0.5 rounded-full border cursor-pointer ${config.badge}`}
+                                      >
+                                        {config.label}
+                                      </button>
+                                      {absentMembers.length > 0 && (
+                                        <button
+                                          type="button"
+                                          onClick={() => handleOpenReplaceModal(team, absentMembers[0].emp.id)}
+                                          className="text-[10px] font-semibold bg-red-100 text-red-800 px-2 py-0.5 rounded-full border border-red-300 flex items-center gap-1 cursor-pointer"
+                                        >
+                                          <AlertTriangle className="h-3 w-3" />
+                                          Desfalcada ({absentMembers.length}) • Substituir
+                                        </button>
+                                      )}
+                                      {team.is_hidden && (
+                                        <span className="text-[10px] bg-slate-100 text-slate-700 px-1.5 py-0.5 rounded">
+                                          Rotina
+                                        </span>
+                                      )}
+                                    </div>
+                                    <p className="text-xs text-foreground/90 mt-1">
+                                      <span className="font-semibold">Tarefa:</span> {team.task_description || "-"}
+                                      {team.location && (
+                                        <span className="text-muted-foreground ml-2">📍 {team.location}</span>
+                                      )}
+                                    </p>
+                                  </div>
+                                  <div className="flex items-center gap-1 shrink-0 print:hidden">
+                                    <Button
+                                      variant="ghost"
+                                      size="icon"
+                                      onClick={() => toggleTeamHidden(team.id)}
+                                      className="h-7 w-7 text-muted-foreground"
+                                    >
+                                      {team.is_hidden ? (
+                                        <EyeOff className="h-3.5 w-3.5" />
+                                      ) : (
+                                        <Eye className="h-3.5 w-3.5" />
+                                      )}
+                                    </Button>
+                                    <Button
+                                      variant="ghost"
+                                      size="icon"
+                                      onClick={() => handleOpenEditDialog(team)}
+                                      className="h-7 w-7 text-muted-foreground"
+                                    >
+                                      <Pencil className="h-3.5 w-3.5" />
+                                    </Button>
+                                    <Button
+                                      variant="ghost"
+                                      size="icon"
+                                      onClick={() => handleDelete(team.id, team.name)}
+                                      className="h-7 w-7 text-destructive hover:bg-destructive/10"
+                                    >
+                                      <Trash2 className="h-3.5 w-3.5" />
+                                    </Button>
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
           ) : groupByHierarchy ? (
             /* HIERARCHY GROUPED VIEW (Engenheiro ➔ Encarregado ➔ Equipes) */
             <div className="space-y-6">

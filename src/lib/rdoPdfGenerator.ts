@@ -15,6 +15,15 @@ export interface RdoTeamSection {
   photos: RdoTempPhoto[];
 }
 
+export interface RdoAbsentEmployee {
+  name: string;
+  role: string;
+  teamName?: string;
+  type: "absence" | "justified_absence" | "suspension";
+  typeLabel: string;
+  observation?: string;
+}
+
 export interface RdoPdfPayload {
   date: string; // YYYY-MM-DD
   dateFormatted: string;
@@ -33,6 +42,7 @@ export interface RdoPdfPayload {
     justified: number;
     suspended: number;
   };
+  absences?: RdoAbsentEmployee[];
   sections: RdoTeamSection[];
 }
 
@@ -170,6 +180,108 @@ export async function generateAndDownloadRdoPdf(payload: RdoPdfPayload): Promise
   });
 
   y += 23;
+
+  // ── 2B. RELAÇÃO DE AUSÊNCIAS / FALTAS DO DIA ───────────────────────────────
+  const absences = payload.absences || [];
+  if (absences.length === 0) {
+    ensureSpace(10);
+    doc.setFillColor(236, 253, 245);
+    doc.setDrawColor(167, 243, 208);
+    doc.roundedRect(margin, y, contentW, 7.5, 1.5, 1.5, "FD");
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(7.8);
+    doc.setTextColor(6, 95, 70);
+    doc.text("AUSÊNCIAS NO DIA: Nenhuma falta ou ausência registrada no ponto de hoje.", margin + 4, y + 5);
+    y += 11;
+  } else {
+    const colNameW = 54;
+    const colRoleW = 48;
+    const colTypeW = 30;
+    const colObsW = contentW - colNameW - colRoleW - colTypeW - 6;
+
+    const drawAbsencesHeader = (continuation = false) => {
+      ensureSpace(16);
+      doc.setFillColor(185, 28, 28); // Red-700
+      doc.roundedRect(margin, y, contentW, 7, 1.5, 1.5, "F");
+      doc.setFont("helvetica", "bold");
+      doc.setFontSize(8);
+      doc.setTextColor(255, 255, 255);
+      doc.text(
+        continuation
+          ? `RELAÇÃO DE AUSÊNCIAS / FALTAS DO DIA (continuação)`
+          : `RELAÇÃO DE AUSÊNCIAS / FALTAS DO DIA (${absences.length} colaborador${absences.length !== 1 ? "es" : ""})`,
+        margin + 3.5,
+        y + 4.8
+      );
+      y += 7;
+
+      // Cabeçalho das colunas
+      doc.setFillColor(254, 242, 242);
+      doc.setDrawColor(252, 165, 165);
+      doc.rect(margin, y, contentW, 5.5, "FD");
+      doc.setFont("helvetica", "bold");
+      doc.setFontSize(7);
+      doc.setTextColor(127, 29, 29);
+      doc.text("Colaborador", margin + 3, y + 3.8);
+      doc.text("Função / Equipe", margin + 3 + colNameW, y + 3.8);
+      doc.text("Tipo", margin + 3 + colNameW + colRoleW, y + 3.8);
+      doc.text("Observação", margin + 3 + colNameW + colRoleW + colTypeW, y + 3.8);
+      y += 5.5;
+    };
+
+    drawAbsencesHeader(false);
+
+    absences.forEach((ab, idx) => {
+      doc.setFont("helvetica", "normal");
+      doc.setFontSize(7.4);
+
+      const roleTeamText = ab.teamName ? `${ab.role} (${ab.teamName})` : ab.role || "-";
+      const obsText = ab.observation?.trim() || "—";
+
+      const nameLines = doc.splitTextToSize(ab.name, colNameW - 3);
+      const roleLines = doc.splitTextToSize(roleTeamText, colRoleW - 3);
+      const obsLines = doc.splitTextToSize(obsText, colObsW - 2);
+      const maxLines = Math.max(nameLines.length, roleLines.length, obsLines.length, 1);
+      const rowH = Math.max(5.8, maxLines * 3.6 + 2.2);
+
+      if (y + rowH > pageH - 16) {
+        doc.addPage();
+        y = margin + 4;
+        drawAbsencesHeader(true);
+      }
+
+      if (idx % 2 === 1) {
+        doc.setFillColor(248, 250, 252);
+      } else {
+        doc.setFillColor(255, 255, 255);
+      }
+      doc.setDrawColor(226, 232, 240);
+      doc.rect(margin, y, contentW, rowH, "FD");
+
+      doc.setFont("helvetica", "bold");
+      doc.setFontSize(7.4);
+      doc.setTextColor(15, 23, 42);
+      doc.text(nameLines, margin + 3, y + 3.8);
+
+      doc.setFont("helvetica", "normal");
+      doc.setTextColor(71, 85, 105);
+      doc.text(roleLines, margin + 3 + colNameW, y + 3.8);
+
+      doc.setFont("helvetica", "bold");
+      if (ab.type === "absence") doc.setTextColor(220, 38, 38);
+      else if (ab.type === "justified_absence") doc.setTextColor(180, 83, 9);
+      else doc.setTextColor(51, 65, 85);
+      doc.text(ab.typeLabel, margin + 3 + colNameW + colRoleW, y + 3.8);
+
+      doc.setFont("helvetica", "normal");
+      doc.setTextColor(71, 85, 105);
+      doc.text(obsLines, margin + 3 + colNameW + colRoleW + colTypeW, y + 3.8);
+
+      y += rowH;
+    });
+
+    y += 5;
+  }
 
   // ── 3. SEÇÕES POR EQUIPE + FOTOS EM GRADE 2xN ──────────────────────────────
   const photoGap = 4;

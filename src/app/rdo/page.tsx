@@ -2,7 +2,7 @@
 
 import { useState, useEffect, useMemo } from "react";
 import Link from "next/link";
-import { useStore } from "@/store/useStore";
+import { useStore, parseAttendanceObservation } from "@/store/useStore";
 import { useDailyTeams, DailyTeam } from "@/store/useDailyTeams";
 import {
   RdoTempPhoto,
@@ -17,6 +17,7 @@ import {
   generateAndDownloadRdoPdf,
   WeatherOption,
   RdoTeamSection,
+  RdoAbsentEmployee,
 } from "@/lib/rdoPdfGenerator";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -46,6 +47,7 @@ import {
   Building2,
   MessageSquare,
   UserCheck,
+  UserX,
   ChevronDown,
   ChevronRight,
 } from "lucide-react";
@@ -135,6 +137,7 @@ export default function RdoPage() {
   });
   const [selectedSupervisor, setSelectedSupervisor] = useState<string>("TODOS");
   const [collapsedSupervisors, setCollapsedSupervisors] = useState<Record<string, boolean>>({});
+  const [showAbsencesList, setShowAbsencesList] = useState<boolean>(true);
   const [showHiddenTeams, setShowHiddenTeams] = useState(false);
   const [includeTeamsWithoutPhotos, setIncludeTeamsWithoutPhotos] = useState(true);
   const [autoClearAfterDownload, setAutoClearAfterDownload] = useState(true);
@@ -234,6 +237,61 @@ export default function RdoPage() {
       suspended,
     };
   }, [employees, attendance, date]);
+
+  // Automatic list of absent employees on selected date (Falta, Atestado/Justificada, Suspensão)
+  const absentEmployees = useMemo<RdoAbsentEmployee[]>(() => {
+    const activeEmps = employees.filter((e) => {
+      if (e.status === "inativo") return false;
+      if (e.admission_date && e.admission_date.slice(0, 10) > date) return false;
+      return true;
+    });
+
+    const empTeamMap = new Map<string, string>();
+    teams.forEach((t) => {
+      t.employee_ids.forEach((id) => {
+        if (!empTeamMap.has(id)) empTeamMap.set(id, t.name);
+      });
+    });
+
+    const dayAtt = attendance[date] || {};
+    const list: RdoAbsentEmployee[] = [];
+
+    activeEmps.forEach((emp) => {
+      const rec = dayAtt[emp.id];
+      const st = typeof rec === "string" ? rec : rec?.status;
+      if (st !== "absence" && st !== "justified_absence" && st !== "suspension") return;
+
+      const rawObs = typeof rec === "string" ? undefined : rec?.observation;
+      const parsedObs = parseAttendanceObservation(rawObs);
+
+      const typeLabel =
+        st === "absence"
+          ? "Falta"
+          : st === "justified_absence"
+            ? "Atestado / Justif."
+            : "Suspensão";
+
+      list.push({
+        name: emp.nickname ? `${emp.name} (${emp.nickname})` : emp.name,
+        role: emp.role || "-",
+        teamName: empTeamMap.get(emp.id),
+        type: st,
+        typeLabel,
+        observation: parsedObs.observation,
+      });
+    });
+
+    const priority: Record<RdoAbsentEmployee["type"], number> = {
+      absence: 0,
+      justified_absence: 1,
+      suspension: 2,
+    };
+
+    return list.sort((a, b) => {
+      const diff = priority[a.type] - priority[b.type];
+      return diff !== 0 ? diff : a.name.localeCompare(b.name, "pt-BR");
+    });
+  }, [employees, attendance, date, teams]);
 
   // Group photos by teamKey (we key by normalized team name + fallback ID so photos remain attached even if a fixed team gets materialized!)
   const getTeamPhotoKey = (team: DailyTeam) => `team_${team.name.trim().toLowerCase()}`;
@@ -510,6 +568,7 @@ export default function RdoPage() {
         generalNotes,
         groupBySupervisor,
         manpower,
+        absences: absentEmployees,
         sections,
       });
 
@@ -950,6 +1009,86 @@ export default function RdoPage() {
           </CardContent>
         </Card>
       </div>
+
+      {/* ── Relação de Faltas / Ausências do Dia (puxado automático do Ponto) ── */}
+      <Card
+        className={`shadow-xs overflow-hidden ${
+          absentEmployees.length > 0
+            ? "border-red-200 dark:border-red-900/60"
+            : "border-emerald-200 dark:border-emerald-900/60"
+        }`}
+      >
+        <button
+          type="button"
+          onClick={() => setShowAbsencesList((prev) => !prev)}
+          className={`w-full px-4 py-2.5 flex items-center justify-between gap-2 text-left cursor-pointer transition-colors ${
+            absentEmployees.length > 0
+              ? "bg-red-50/70 hover:bg-red-50 dark:bg-red-950/30"
+              : "bg-emerald-50/70 hover:bg-emerald-50 dark:bg-emerald-950/20"
+          }`}
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            <UserX
+              className={`h-4 w-4 shrink-0 ${
+                absentEmployees.length > 0 ? "text-red-600" : "text-emerald-600"
+              }`}
+            />
+            <span className="text-xs font-bold text-foreground">
+              {absentEmployees.length > 0
+                ? `Ausências / Faltas do Dia (${absentEmployees.length}) — incluídas no PDF`
+                : "Nenhuma falta ou ausência registrada no ponto de hoje"}
+            </span>
+          </div>
+          {absentEmployees.length > 0 && (
+            <div className="flex items-center gap-1.5 shrink-0 text-[11px] text-muted-foreground font-medium">
+              <span>{showAbsencesList ? "Recolher" : "Ver lista"}</span>
+              {showAbsencesList ? (
+                <ChevronDown className="h-4 w-4" />
+              ) : (
+                <ChevronRight className="h-4 w-4" />
+              )}
+            </div>
+          )}
+        </button>
+
+        {absentEmployees.length > 0 && showAbsencesList && (
+          <CardContent className="p-3 bg-background">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+              {absentEmployees.map((ab, idx) => (
+                <div
+                  key={`${ab.name}-${idx}`}
+                  className="rounded-lg border px-2.5 py-2 bg-muted/20 flex items-start justify-between gap-2 text-xs"
+                >
+                  <div className="min-w-0">
+                    <p className="font-bold text-foreground truncate">{ab.name}</p>
+                    <p className="text-[11px] text-muted-foreground truncate">
+                      {ab.role}
+                      {ab.teamName ? ` • ${ab.teamName}` : ""}
+                    </p>
+                    {ab.observation && (
+                      <p className="text-[10px] text-muted-foreground/90 italic mt-0.5 line-clamp-2">
+                        Obs.: {ab.observation}
+                      </p>
+                    )}
+                  </div>
+                  <Badge
+                    variant="outline"
+                    className={`shrink-0 text-[10px] py-0 px-1.5 font-semibold ${
+                      ab.type === "absence"
+                        ? "bg-red-100 text-red-800 border-red-300 dark:bg-red-950 dark:text-red-200"
+                        : ab.type === "justified_absence"
+                          ? "bg-amber-100 text-amber-800 border-amber-300 dark:bg-amber-950 dark:text-amber-200"
+                          : "bg-slate-200 text-slate-800 border-slate-300 dark:bg-slate-800 dark:text-slate-200"
+                    }`}
+                  >
+                    {ab.typeLabel}
+                  </Badge>
+                </div>
+              ))}
+            </div>
+          </CardContent>
+        )}
+      </Card>
 
       {/* ── Barra de Filtros da Ronda ─────────────────────────────────────── */}
       <div className="flex flex-col gap-2.5">

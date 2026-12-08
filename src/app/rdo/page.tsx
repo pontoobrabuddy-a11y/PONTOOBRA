@@ -622,6 +622,15 @@ export default function RdoPage() {
                 <CardTitle className="text-base font-bold text-foreground">
                   {team.name}
                 </CardTitle>
+                {team.temp_substitutions && team.temp_substitutions.subs.length > 0 && (
+                  <Badge
+                    variant="outline"
+                    className="bg-blue-50 text-blue-800 border-blue-300 text-[10px] py-0 px-2"
+                    title="Substituição válida apenas hoje — amanhã a equipe volta à formação fixa original"
+                  >
+                    Subst. temporária hoje
+                  </Badge>
+                )}
                 {hasPhotos ? (
                   <Badge className="bg-emerald-600 text-white text-[10px] py-0 px-2 gap-1">
                     <CheckCircle2 className="h-3 w-3" />

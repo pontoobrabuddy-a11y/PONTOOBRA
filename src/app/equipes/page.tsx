@@ -2,7 +2,13 @@
 
 import { useState, useEffect, useMemo } from "react";
 import { useStore, Employee, Status } from "@/store/useStore";
-import { useDailyTeams, DailyTeam, DailyTeamStatus } from "@/store/useDailyTeams";
+import {
+  useDailyTeams,
+  DailyTeam,
+  DailyTeamStatus,
+  TempSubstitutionData,
+  restoreTeamFromTempSubstitutions,
+} from "@/store/useDailyTeams";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -200,7 +206,8 @@ export default function EquipesPage() {
   const [replaceTeam, setReplaceTeam] = useState<DailyTeam | null>(null);
   const [replaceOldEmpId, setReplaceOldEmpId] = useState<string | null>(null);
   const [replaceNewEmpId, setReplaceNewEmpId] = useState<string>("");
-  const [autoUpdateNameOnReplace, setAutoUpdateNameOnReplace] = useState<boolean>(true);
+  const [isTemporaryReplace, setIsTemporaryReplace] = useState<boolean>(true);
+  const [autoUpdateNameOnReplace, setAutoUpdateNameOnReplace] = useState<boolean>(false);
 
   // History / Traceability Dialog State (Item 4)
   const [historyDialogOpen, setHistoryDialogOpen] = useState(false);
@@ -527,6 +534,12 @@ export default function EquipesPage() {
     const finalName = teamName.trim() || "Equipe sem nome";
 
     if (editingTeamId) {
+      const existing = teams.find((t) => t.id === editingTeamId);
+      const membersChanged =
+        !existing ||
+        existing.employee_ids.length !== selectedEmpIds.length ||
+        existing.employee_ids.some((id, idx) => id !== selectedEmpIds[idx]);
+
       await updateTeam(editingTeamId, {
         name: finalName,
         employee_ids: selectedEmpIds,
@@ -538,6 +551,7 @@ export default function EquipesPage() {
         engineer_name: engineerName,
         supervisor_name: supervisorName,
         parent_team_id: parentTeamId,
+        ...(membersChanged ? { temp_substitutions: undefined } : {}),
       });
     } else {
       await createTeam({
@@ -570,17 +584,23 @@ export default function EquipesPage() {
     setReplaceTeam(team);
     setReplaceOldEmpId(absentEmpId);
     setReplaceNewEmpId("");
-    setAutoUpdateNameOnReplace(true);
+    setIsTemporaryReplace(true);
+    setAutoUpdateNameOnReplace(false);
     setReplaceDialogOpen(true);
   };
 
   const handleConfirmReplace = async (onlyRemove = false) => {
     if (!replaceTeam || !replaceOldEmpId) return;
 
+    const oldIndex = replaceTeam.employee_ids.indexOf(replaceOldEmpId);
     let newEmpIds = replaceTeam.employee_ids.filter((id) => id !== replaceOldEmpId);
     if (!onlyRemove && replaceNewEmpId) {
       if (!newEmpIds.includes(replaceNewEmpId)) {
-        newEmpIds.push(replaceNewEmpId);
+        if (oldIndex >= 0 && oldIndex <= newEmpIds.length) {
+          newEmpIds.splice(oldIndex, 0, replaceNewEmpId);
+        } else {
+          newEmpIds.push(replaceNewEmpId);
+        }
       }
     }
 
@@ -602,21 +622,57 @@ export default function EquipesPage() {
       }
     }
 
+    let nextTempSubs: TempSubstitutionData | undefined = undefined;
+    if (isTemporaryReplace) {
+      const prevSubs = replaceTeam.temp_substitutions?.subs || [];
+      const newEntry = {
+        originalId: replaceOldEmpId,
+        substituteId: !onlyRemove && replaceNewEmpId ? replaceNewEmpId : undefined,
+        originalIndex: oldIndex >= 0 ? oldIndex : undefined,
+      };
+      nextTempSubs = {
+        subs: [...prevSubs, newEntry],
+        origName:
+          replaceTeam.temp_substitutions?.origName ||
+          (updatedName !== replaceTeam.name ? replaceTeam.name : undefined),
+      };
+    }
+
     await updateTeam(replaceTeam.id, {
       employee_ids: newEmpIds,
       name: updatedName,
+      temp_substitutions: nextTempSubs,
     });
 
     const oldEmp = employees.find((e) => e.id === replaceOldEmpId);
     const newEmp = employees.find((e) => e.id === replaceNewEmpId);
 
     setReplaceDialogOpen(false);
-    setFeedbackMsg(
-      onlyRemove
-        ? `${oldEmp?.name || "Colaborador"} removido da equipe "${updatedName}".`
-        : `Substituição concluída: ${oldEmp?.name || "Faltante"} ➔ ${newEmp?.name || "Substituto"} na equipe "${updatedName}"!`
-    );
-    setTimeout(() => setFeedbackMsg(null), 4500);
+    if (isTemporaryReplace) {
+      setFeedbackMsg(
+        onlyRemove
+          ? `${oldEmp?.name || "Colaborador"} removido somente hoje. Amanhã a equipe "${replaceTeam.temp_substitutions?.origName || replaceTeam.name}" volta ao normal automaticamente.`
+          : `Substituição temporária (somente hoje): ${newEmp?.name || "Substituto"} no lugar de ${oldEmp?.name || "Faltante"}. Amanhã a equipe volta automaticamente ao integrante original!`
+      );
+    } else {
+      setFeedbackMsg(
+        onlyRemove
+          ? `${oldEmp?.name || "Colaborador"} removido definitivamente da equipe "${updatedName}".`
+          : `Substituição definitiva concluída: ${oldEmp?.name || "Faltante"} ➔ ${newEmp?.name || "Substituto"} na equipe "${updatedName}"!`
+      );
+    }
+    setTimeout(() => setFeedbackMsg(null), 5500);
+  };
+
+  const handleUndoTempSubstitutions = async (team: DailyTeam) => {
+    const restored = restoreTeamFromTempSubstitutions(team);
+    await updateTeam(team.id, {
+      employee_ids: restored.employee_ids,
+      name: restored.name,
+      temp_substitutions: undefined,
+    });
+    setFeedbackMsg(`Troca temporária desfeita — equipe "${restored.name}" restaurada para a formação original.`);
+    setTimeout(() => setFeedbackMsg(null), 4000);
   };
 
   // ============================================================================
@@ -1183,6 +1239,10 @@ export default function EquipesPage() {
                 const emp = employees.find((e) => e.id === id);
                 if (!emp) return null;
                 const att = getEmpAttendanceInfo(emp.id);
+                const tempSubEntry = team.temp_substitutions?.subs.find((s) => s.substituteId === id);
+                const originalEmp = tempSubEntry
+                  ? employees.find((e) => e.id === tempSubEntry.originalId)
+                  : null;
 
                 return (
                   <div
@@ -1190,7 +1250,9 @@ export default function EquipesPage() {
                     className={`flex items-center justify-between p-1.5 rounded-md border text-xs ${
                       att.isAbsent
                         ? "bg-red-50/70 border-red-200 dark:bg-red-950/30 dark:border-red-900"
-                        : "bg-background"
+                        : tempSubEntry
+                          ? "bg-blue-50/70 border-blue-200 dark:bg-blue-950/30 dark:border-blue-900"
+                          : "bg-background"
                     }`}
                   >
                     <div className="flex items-center gap-2 min-w-0">
@@ -1198,7 +1260,9 @@ export default function EquipesPage() {
                         className={`h-6 w-6 rounded-full font-bold flex items-center justify-center text-[10px] shrink-0 ${
                           att.isAbsent
                             ? "bg-red-100 text-red-700"
-                            : "bg-primary/10 text-primary"
+                            : tempSubEntry
+                              ? "bg-blue-100 text-blue-700"
+                              : "bg-primary/10 text-primary"
                         }`}
                       >
                         {(emp.nickname || emp.name).charAt(0).toUpperCase()}
@@ -1208,6 +1272,11 @@ export default function EquipesPage() {
                           {emp.nickname ? `${emp.name} (${emp.nickname})` : emp.name}
                         </span>
                         <span className="text-muted-foreground text-[10px] ml-1.5">• {emp.role}</span>
+                        {tempSubEntry && (
+                          <span className="ml-1.5 text-[10px] font-semibold text-blue-700 dark:text-blue-300">
+                            (Subst. hoje{originalEmp ? ` p/ ${originalEmp.nickname || originalEmp.name.split(" ")[0]}` : ""})
+                          </span>
+                        )}
                       </div>
                     </div>
 
@@ -1234,6 +1303,25 @@ export default function EquipesPage() {
                 );
               })}
             </div>
+
+            {team.temp_substitutions && team.temp_substitutions.subs.length > 0 && (
+              <div className="mt-2 px-2.5 py-1.5 rounded-md bg-blue-50 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-900 flex items-center justify-between gap-2 text-[11px] text-blue-900 dark:text-blue-200">
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <RotateCcw className="h-3.5 w-3.5 text-blue-600 shrink-0" />
+                  <span className="truncate">
+                    <strong>Troca só hoje:</strong> amanhã volta automaticamente ao integrante original.
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => handleUndoTempSubstitutions(team)}
+                  className="text-[10px] font-bold underline text-blue-700 dark:text-blue-300 hover:text-blue-900 shrink-0 cursor-pointer print:hidden"
+                  title="Desfazer a substituição de hoje e restaurar o integrante original agora"
+                >
+                  Desfazer
+                </button>
+              </div>
+            )}
           </div>
 
           {/* Card Footer Actions */}
@@ -2624,6 +2712,37 @@ export default function EquipesPage() {
                 </select>
               </div>
 
+              <div
+                className={`p-3 rounded-lg border space-y-1.5 transition-colors ${
+                  isTemporaryReplace
+                    ? "bg-blue-50/80 border-blue-200 dark:bg-blue-950/30 dark:border-blue-900"
+                    : "bg-amber-50/80 border-amber-200 dark:bg-amber-950/30 dark:border-amber-900"
+                }`}
+              >
+                <label className="flex items-start gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    id="isTemporaryReplace"
+                    checked={isTemporaryReplace}
+                    onChange={(e) => {
+                      setIsTemporaryReplace(e.target.checked);
+                      if (e.target.checked) setAutoUpdateNameOnReplace(false);
+                    }}
+                    className="h-4 w-4 mt-0.5 rounded border-gray-300 text-primary cursor-pointer"
+                  />
+                  <div className="space-y-0.5">
+                    <span className="text-xs font-bold text-foreground block">
+                      Substituição temporária (somente hoje)
+                    </span>
+                    <span className="text-[11px] text-muted-foreground block leading-snug">
+                      {isTemporaryReplace
+                        ? "A equipe fixa NÃO muda. Amanhã, quando o integrante voltar, a equipe retorna automaticamente à formação original."
+                        : "Atenção: alteração definitiva — a equipe fixa passará a usar este novo integrante nos próximos dias."}
+                    </span>
+                  </div>
+                </label>
+              </div>
+
               <div className="flex items-center gap-2 pt-1">
                 <input
                   type="checkbox"
@@ -2633,7 +2752,7 @@ export default function EquipesPage() {
                   className="h-4 w-4 rounded border-gray-300 text-primary cursor-pointer"
                 />
                 <label htmlFor="autoUpdateName" className="text-xs text-muted-foreground cursor-pointer">
-                  Atualizar o nome da equipe automaticamente com os novos integrantes
+                  Atualizar o nome da equipe com o substituto{isTemporaryReplace ? " (somente hoje)" : ""}
                 </label>
               </div>
             </div>

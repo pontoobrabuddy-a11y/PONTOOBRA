@@ -3,6 +3,17 @@ import { createClient } from '@/lib/supabase/client';
 
 export type DailyTeamStatus = 'pendente' | 'em_andamento' | 'concluida';
 
+export interface TempSubEntry {
+  originalId: string;
+  substituteId?: string;
+  originalIndex?: number;
+}
+
+export interface TempSubstitutionData {
+  subs: TempSubEntry[];
+  origName?: string;
+}
+
 export interface DailyTeam {
   id: string;
   date: string; // YYYY-MM-DD
@@ -12,6 +23,7 @@ export interface DailyTeam {
   location?: string;
   status: DailyTeamStatus;
   notes?: string;
+  temp_substitutions?: TempSubstitutionData; // Substituições temporárias válidas apenas no dia (revertidas no dia seguinte)
   is_hidden?: boolean; // Ocultar da visão diária padrão (equipes fixas/rotineiras como compras)
   engineer_name?: string; // Engenheiro Responsável
   supervisor_name?: string; // Encarregado / Mestre Responsável
@@ -62,22 +74,113 @@ const saveLocalTeams = (teams: DailyTeam[]) => {
   }
 };
 
-const mapRowToDailyTeam = (row: any): DailyTeam => ({
-  id: row.id,
-  date: row.date,
-  name: row.name,
-  employee_ids: Array.isArray(row.employee_ids) ? row.employee_ids : [],
-  task_description: row.task_description || '',
-  location: row.location || '',
-  status: (row.status as DailyTeamStatus) || 'em_andamento',
-  notes: row.notes || '',
-  is_hidden: Boolean(row.is_hidden),
-  engineer_name: row.engineer_name || '',
-  supervisor_name: row.supervisor_name || '',
-  parent_team_id: row.parent_team_id || '',
-  created_at: row.created_at,
-  updated_at: row.updated_at,
-});
+const TEMP_SUB_PREFIX = '[[TEMP_SUB:';
+const TEMP_SUB_SUFFIX = ']]';
+
+export function parseTeamNotes(raw?: string | null): {
+  cleanNotes: string;
+  tempSubs?: TempSubstitutionData;
+} {
+  const str = raw || '';
+  const startIdx = str.indexOf(TEMP_SUB_PREFIX);
+  if (startIdx === -1) {
+    return { cleanNotes: str.trim() };
+  }
+  const endIdx = str.indexOf(TEMP_SUB_SUFFIX, startIdx + TEMP_SUB_PREFIX.length);
+  if (endIdx === -1) {
+    return { cleanNotes: str.trim() };
+  }
+
+  const jsonPart = str.slice(startIdx + TEMP_SUB_PREFIX.length, endIdx);
+  const cleanNotes = (str.slice(0, startIdx) + str.slice(endIdx + TEMP_SUB_SUFFIX.length)).trim();
+
+  try {
+    const parsed = JSON.parse(jsonPart) as TempSubstitutionData;
+    if (parsed && Array.isArray(parsed.subs) && parsed.subs.length > 0) {
+      return { cleanNotes, tempSubs: parsed };
+    }
+  } catch {
+    // Ignore malformed metadata
+  }
+  return { cleanNotes };
+}
+
+export function serializeTeamNotes(cleanNotes?: string, tempSubs?: TempSubstitutionData): string {
+  const base = parseTeamNotes(cleanNotes).cleanNotes;
+  if (!tempSubs || !tempSubs.subs || tempSubs.subs.length === 0) {
+    return base;
+  }
+  const tag = `${TEMP_SUB_PREFIX}${JSON.stringify(tempSubs)}${TEMP_SUB_SUFFIX}`;
+  return base ? `${base}\n${tag}` : tag;
+}
+
+export function restoreTeamFromTempSubstitutions(team: DailyTeam): DailyTeam {
+  const tempSubs = team.temp_substitutions;
+  if (!tempSubs || !tempSubs.subs || tempSubs.subs.length === 0) {
+    return team;
+  }
+
+  let restoredIds = [...team.employee_ids];
+
+  // Reverte na ordem inversa em que as substituições temporárias foram aplicadas
+  for (let i = tempSubs.subs.length - 1; i >= 0; i--) {
+    const entry = tempSubs.subs[i];
+    if (entry.substituteId) {
+      const subIdx = restoredIds.indexOf(entry.substituteId);
+      if (subIdx !== -1) {
+        if (!restoredIds.includes(entry.originalId)) {
+          restoredIds[subIdx] = entry.originalId;
+        } else {
+          restoredIds.splice(subIdx, 1);
+        }
+        continue;
+      }
+    }
+
+    if (!restoredIds.includes(entry.originalId)) {
+      if (
+        typeof entry.originalIndex === 'number' &&
+        entry.originalIndex >= 0 &&
+        entry.originalIndex <= restoredIds.length
+      ) {
+        restoredIds.splice(entry.originalIndex, 0, entry.originalId);
+      } else {
+        restoredIds.push(entry.originalId);
+      }
+    }
+  }
+
+  // Deduplica por segurança
+  restoredIds = Array.from(new Set(restoredIds));
+
+  return {
+    ...team,
+    name: tempSubs.origName || team.name,
+    employee_ids: restoredIds,
+    temp_substitutions: undefined,
+  };
+}
+
+const mapRowToDailyTeam = (row: any): DailyTeam => {
+  const { cleanNotes, tempSubs } = parseTeamNotes(row.notes);
+  return {
+    id: row.id,
+    date: row.date,
+    name: row.name,
+    employee_ids: Array.isArray(row.employee_ids) ? row.employee_ids : [],
+    task_description: row.task_description || '',
+    location: row.location || '',
+    status: (row.status as DailyTeamStatus) || 'em_andamento',
+    notes: cleanNotes,
+    temp_substitutions: tempSubs,
+    is_hidden: Boolean(row.is_hidden),
+    engineer_name: row.engineer_name || '',
+    supervisor_name: row.supervisor_name || '',
+    parent_team_id: row.parent_team_id || '',
+    created_at: row.created_at,
+    updated_at: row.updated_at,
+  };
+};
 
 const generateId = () =>
   typeof crypto !== 'undefined' && crypto.randomUUID
@@ -134,7 +237,7 @@ export const useDailyTeams = create<DailyTeamsState>()((set, get) => {
         task_description: m.task_description,
         location: m.location || '',
         status: m.status,
-        notes: m.notes || '',
+        notes: serializeTeamNotes(m.notes, m.temp_substitutions),
         is_hidden: Boolean(m.is_hidden),
         engineer_name: m.engineer_name || '',
         supervisor_name: m.supervisor_name || '',
@@ -200,12 +303,16 @@ export const useDailyTeams = create<DailyTeamsState>()((set, get) => {
       }
 
       // Otherwise, automatically inherit the latest fixed teams roster (no daily re-registration needed!)
+      // Any day-only temporary substitutions from the source date are automatically reverted here.
       const lastFound = await get().findLastDateWithTeams(date);
       if (lastFound && lastFound.teams.length > 0) {
-        const inherited = lastFound.teams.map((t) => ({
-          ...t,
-          status: 'em_andamento' as DailyTeamStatus,
-        }));
+        const inherited = lastFound.teams.map((t) => {
+          const restored = restoreTeamFromTempSubstitutions(t);
+          return {
+            ...restored,
+            status: 'em_andamento' as DailyTeamStatus,
+          };
+        });
         set({
           teams: inherited,
           inheritedFromDate: lastFound.date,
@@ -231,7 +338,9 @@ export const useDailyTeams = create<DailyTeamsState>()((set, get) => {
               .eq('date', fallbackDate)
               .order('created_at', { ascending: true });
             if (fallbackTeams && fallbackTeams.length > 0) {
-              const formatted = fallbackTeams.map(mapRowToDailyTeam);
+              const formatted = fallbackTeams
+                .map(mapRowToDailyTeam)
+                .map((t) => restoreTeamFromTempSubstitutions(t));
               set({ teams: formatted, inheritedFromDate: fallbackDate, isLoading: false });
               return formatted;
             }
@@ -367,7 +476,7 @@ export const useDailyTeams = create<DailyTeamsState>()((set, get) => {
               task_description: teamData.task_description,
               location: teamData.location || '',
               status: teamData.status || 'em_andamento',
-              notes: teamData.notes || '',
+              notes: serializeTeamNotes(teamData.notes, teamData.temp_substitutions),
               is_hidden: Boolean(teamData.is_hidden),
               engineer_name: teamData.engineer_name || '',
               supervisor_name: teamData.supervisor_name || '',
@@ -400,29 +509,49 @@ export const useDailyTeams = create<DailyTeamsState>()((set, get) => {
       }
 
       const current = get().teams;
+      const existingTeam = current.find((t) => t.id === targetId);
       const now = new Date().toISOString();
-      const updated = current.map((t) => (t.id === targetId ? { ...t, ...updates, updated_at: now } : t));
+
+      const sanitizedUpdates: Partial<DailyTeam> = { ...updates };
+      if (sanitizedUpdates.notes !== undefined) {
+        sanitizedUpdates.notes = parseTeamNotes(sanitizedUpdates.notes).cleanNotes;
+      }
+
+      const nextNotes =
+        sanitizedUpdates.notes !== undefined ? sanitizedUpdates.notes : existingTeam?.notes || '';
+      const nextTempSubs =
+        'temp_substitutions' in sanitizedUpdates
+          ? sanitizedUpdates.temp_substitutions
+          : existingTeam?.temp_substitutions;
+
+      const updated = current.map((t) =>
+        t.id === targetId ? { ...t, ...sanitizedUpdates, updated_at: now } : t
+      );
       const updatedHistory = get().historyTeams.map((t) =>
-        t.id === targetId ? { ...t, ...updates, updated_at: now } : t
+        t.id === targetId ? { ...t, ...sanitizedUpdates, updated_at: now } : t
       );
       set({ teams: updated, historyTeams: updatedHistory });
 
       const allLocal = getLocalTeams();
-      saveLocalTeams(allLocal.map((t) => (t.id === targetId ? { ...t, ...updates, updated_at: now } : t)));
+      saveLocalTeams(
+        allLocal.map((t) => (t.id === targetId ? { ...t, ...sanitizedUpdates, updated_at: now } : t))
+      );
 
       try {
         const supabase = createClient();
         const payload: any = { updated_at: now };
-        if (updates.name !== undefined) payload.name = updates.name;
-        if (updates.employee_ids !== undefined) payload.employee_ids = updates.employee_ids;
-        if (updates.task_description !== undefined) payload.task_description = updates.task_description;
-        if (updates.location !== undefined) payload.location = updates.location;
-        if (updates.status !== undefined) payload.status = updates.status;
-        if (updates.notes !== undefined) payload.notes = updates.notes;
-        if (updates.is_hidden !== undefined) payload.is_hidden = updates.is_hidden;
-        if (updates.engineer_name !== undefined) payload.engineer_name = updates.engineer_name;
-        if (updates.supervisor_name !== undefined) payload.supervisor_name = updates.supervisor_name;
-        if (updates.parent_team_id !== undefined) payload.parent_team_id = updates.parent_team_id;
+        if (sanitizedUpdates.name !== undefined) payload.name = sanitizedUpdates.name;
+        if (sanitizedUpdates.employee_ids !== undefined) payload.employee_ids = sanitizedUpdates.employee_ids;
+        if (sanitizedUpdates.task_description !== undefined) payload.task_description = sanitizedUpdates.task_description;
+        if (sanitizedUpdates.location !== undefined) payload.location = sanitizedUpdates.location;
+        if (sanitizedUpdates.status !== undefined) payload.status = sanitizedUpdates.status;
+        if (sanitizedUpdates.notes !== undefined || 'temp_substitutions' in sanitizedUpdates) {
+          payload.notes = serializeTeamNotes(nextNotes, nextTempSubs);
+        }
+        if (sanitizedUpdates.is_hidden !== undefined) payload.is_hidden = sanitizedUpdates.is_hidden;
+        if (sanitizedUpdates.engineer_name !== undefined) payload.engineer_name = sanitizedUpdates.engineer_name;
+        if (sanitizedUpdates.supervisor_name !== undefined) payload.supervisor_name = sanitizedUpdates.supervisor_name;
+        if (sanitizedUpdates.parent_team_id !== undefined) payload.parent_team_id = sanitizedUpdates.parent_team_id;
 
         await supabase.from('daily_teams').update(payload).eq('id', targetId);
       } catch (err) {
@@ -467,7 +596,8 @@ export const useDailyTeams = create<DailyTeamsState>()((set, get) => {
         set({ teams: [], inheritedFromDate: null });
       }
       let clonedCount = 0;
-      for (const st of sourceTeams) {
+      for (const rawSt of sourceTeams) {
+        const st = restoreTeamFromTempSubstitutions(rawSt);
         await get().createTeam({
           date: targetDate,
           name: st.name,
@@ -476,6 +606,7 @@ export const useDailyTeams = create<DailyTeamsState>()((set, get) => {
           location: st.location || '',
           status: 'em_andamento',
           notes: st.notes || '',
+          temp_substitutions: undefined,
           is_hidden: Boolean(st.is_hidden),
           engineer_name: st.engineer_name || '',
           supervisor_name: st.supervisor_name || '',

@@ -45,6 +45,9 @@ import {
   Loader2,
   Building2,
   MessageSquare,
+  UserCheck,
+  ChevronDown,
+  ChevronRight,
 } from "lucide-react";
 
 const QUICK_CAPTIONS = [
@@ -124,11 +127,35 @@ export default function RdoPage() {
   // UI Filters & Options
   const [searchTerm, setSearchTerm] = useState("");
   const [filterMode, setFilterMode] = useState<"todas" | "pendentes" | "fotografadas">("todas");
+  const [groupBySupervisor, setGroupBySupervisor] = useState<boolean>(() => {
+    if (typeof window !== "undefined") {
+      return localStorage.getItem("ponto_rdo_group_by_supervisor") === "true";
+    }
+    return false;
+  });
+  const [selectedSupervisor, setSelectedSupervisor] = useState<string>("TODOS");
+  const [collapsedSupervisors, setCollapsedSupervisors] = useState<Record<string, boolean>>({});
   const [showHiddenTeams, setShowHiddenTeams] = useState(false);
   const [includeTeamsWithoutPhotos, setIncludeTeamsWithoutPhotos] = useState(true);
   const [autoClearAfterDownload, setAutoClearAfterDownload] = useState(true);
   const [zoomedPhoto, setZoomedPhoto] = useState<RdoTempPhoto | null>(null);
   const [successBanner, setSuccessBanner] = useState<string | null>(null);
+
+  const toggleGroupBySupervisor = () => {
+    setGroupBySupervisor((prev) => {
+      const next = !prev;
+      if (typeof window !== "undefined") {
+        try {
+          localStorage.setItem("ponto_rdo_group_by_supervisor", String(next));
+        } catch {}
+      }
+      return next;
+    });
+  };
+
+  const toggleSupervisorCollapse = (supKey: string) => {
+    setCollapsedSupervisors((prev) => ({ ...prev, [supKey]: !prev[supKey] }));
+  };
 
   // Load fixed/daily teams and temporary IndexedDB photos for selected date
   useEffect(() => {
@@ -233,11 +260,37 @@ export default function RdoPage() {
   const totalPhotosCount = photos.length;
   const totalBytes = useMemo(() => photos.reduce((acc, p) => acc + (p.sizeBytes || 0), 0), [photos]);
 
+  const availableSupervisors = useMemo(() => {
+    const counts = new Map<string, number>();
+    let withoutSupervisor = 0;
+    visibleTeams.forEach((t) => {
+      const sup = t.supervisor_name?.trim();
+      if (sup) {
+        counts.set(sup, (counts.get(sup) || 0) + 1);
+      } else {
+        withoutSupervisor++;
+      }
+    });
+    const list = Array.from(counts.entries())
+      .sort((a, b) => a[0].localeCompare(b[0], "pt-BR"))
+      .map(([name, count]) => ({ name, count }));
+    return { list, withoutSupervisor };
+  }, [visibleTeams]);
+
   const filteredTeams = useMemo(() => {
     return visibleTeams.filter((team) => {
       const count = photosByKey[getTeamPhotoKey(team)]?.length || 0;
       if (filterMode === "pendentes" && count > 0) return false;
       if (filterMode === "fotografadas" && count === 0) return false;
+
+      if (selectedSupervisor !== "TODOS") {
+        const sup = team.supervisor_name?.trim() || "";
+        if (selectedSupervisor === "__SEM_ENCARREGADO__") {
+          if (sup !== "") return false;
+        } else if (sup !== selectedSupervisor) {
+          return false;
+        }
+      }
 
       if (!searchTerm.trim()) return true;
       const q = searchTerm.toLowerCase();
@@ -251,7 +304,61 @@ export default function RdoPage() {
         return emp?.name.toLowerCase().includes(q) || emp?.nickname?.toLowerCase().includes(q);
       });
     });
-  }, [visibleTeams, photosByKey, filterMode, searchTerm, taskOverrides, employees]);
+  }, [visibleTeams, photosByKey, filterMode, selectedSupervisor, searchTerm, taskOverrides, employees]);
+
+  const groupedBySupervisor = useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        key: string;
+        supervisorName: string;
+        hasSupervisor: boolean;
+        engineers: string[];
+        teams: DailyTeam[];
+        photographedCount: number;
+        totalPhotos: number;
+      }
+    >();
+
+    filteredTeams.forEach((team) => {
+      const supRaw = team.supervisor_name?.trim() || "";
+      const hasSupervisor = Boolean(supRaw);
+      const key = hasSupervisor ? supRaw : "__SEM_ENCARREGADO__";
+      const label = hasSupervisor ? supRaw : "Sem Encarregado Definido";
+
+      if (!map.has(key)) {
+        map.set(key, {
+          key,
+          supervisorName: label,
+          hasSupervisor,
+          engineers: [],
+          teams: [],
+          photographedCount: 0,
+          totalPhotos: 0,
+        });
+      }
+
+      const grp = map.get(key)!;
+      grp.teams.push(team);
+
+      const eng = team.engineer_name?.trim();
+      if (eng && !grp.engineers.includes(eng)) {
+        grp.engineers.push(eng);
+      }
+
+      const photoCount = photosByKey[getTeamPhotoKey(team)]?.length || 0;
+      if (photoCount > 0) {
+        grp.photographedCount++;
+        grp.totalPhotos += photoCount;
+      }
+    });
+
+    return Array.from(map.values()).sort((a, b) => {
+      if (a.hasSupervisor && !b.hasSupervisor) return -1;
+      if (!a.hasSupervisor && b.hasSupervisor) return 1;
+      return a.supervisorName.localeCompare(b.supervisorName, "pt-BR");
+    });
+  }, [filteredTeams, photosByKey]);
 
   const progressPct =
     visibleTeams.length > 0 ? Math.round((photographedTeamsCount / visibleTeams.length) * 100) : 0;
@@ -330,7 +437,18 @@ export default function RdoPage() {
   const handleDownloadRdoPdf = async () => {
     const sections: RdoTeamSection[] = [];
 
-    visibleTeams.forEach((team) => {
+    const orderedTeams = groupBySupervisor
+      ? [...visibleTeams].sort((a, b) => {
+          const supA = a.supervisor_name?.trim() || "";
+          const supB = b.supervisor_name?.trim() || "";
+          if (supA && !supB) return -1;
+          if (!supA && supB) return 1;
+          const cmp = supA.localeCompare(supB, "pt-BR");
+          return cmp !== 0 ? cmp : a.name.localeCompare(b.name, "pt-BR");
+        })
+      : visibleTeams;
+
+    orderedTeams.forEach((team) => {
       const tPhotos = photosByKey[getTeamPhotoKey(team)] || [];
       if (!includeTeamsWithoutPhotos && tPhotos.length === 0) return;
 
@@ -351,6 +469,7 @@ export default function RdoPage() {
         name: team.name,
         membersText,
         commandText: commandParts.join(" -> "),
+        supervisorGroup: team.supervisor_name?.trim() || "Sem Encarregado Definido",
         location: team.location || "",
         taskDescription: taskOverrides[team.id] ?? team.task_description ?? "",
         statusLabel: STATUS_LABELS[team.status] || "Em Andamento",
@@ -365,6 +484,7 @@ export default function RdoPage() {
         name: "Registros Gerais da Obra / Áreas Comuns",
         membersText: "",
         commandText: "",
+        supervisorGroup: "Registros Gerais da Obra",
         location: worksiteName || "Canteiro Geral",
         taskDescription: "Acompanhamento geral da obra, entregas e vistorias",
         statusLabel: "Registro Geral",
@@ -388,6 +508,7 @@ export default function RdoPage() {
         reporterName,
         worksiteName,
         generalNotes,
+        groupBySupervisor,
         manpower,
         sections,
       });
@@ -411,6 +532,201 @@ export default function RdoPage() {
   };
 
   const generalPhotos = photosByKey[GENERAL_KEY] || [];
+
+  const renderTeamCard = (team: DailyTeam) => {
+    const photoKey = getTeamPhotoKey(team);
+    const teamPhotos = photosByKey[photoKey] || [];
+    const hasPhotos = teamPhotos.length > 0;
+    const isBusy = isProcessingPhotoFor === photoKey;
+    const currentTaskVal = taskOverrides[team.id] ?? team.task_description ?? "";
+
+    const memberNames = team.employee_ids
+      .map((id) => {
+        const emp = employees.find((e) => e.id === id);
+        return emp ? emp.nickname || emp.name : null;
+      })
+      .filter(Boolean);
+
+    return (
+      <Card
+        key={team.id}
+        className={`shadow-xs border-l-4 transition-all ${
+          hasPhotos
+            ? "border-l-emerald-500 border-emerald-200/80 dark:border-emerald-900/60"
+            : "border-l-amber-400"
+        }`}
+      >
+        <CardHeader className="p-4 pb-3 space-y-2.5">
+          <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2">
+            <div className="space-y-1 min-w-0 flex-1">
+              <div className="flex items-center gap-2 flex-wrap">
+                <CardTitle className="text-base font-bold text-foreground">
+                  {team.name}
+                </CardTitle>
+                {hasPhotos ? (
+                  <Badge className="bg-emerald-600 text-white text-[10px] py-0 px-2 gap-1">
+                    <CheckCircle2 className="h-3 w-3" />
+                    {teamPhotos.length} foto{teamPhotos.length !== 1 ? "s" : ""}
+                  </Badge>
+                ) : (
+                  <Badge
+                    variant="outline"
+                    className="bg-amber-50 text-amber-800 border-amber-300 text-[10px] py-0 px-2 gap-1"
+                  >
+                    <Clock className="h-3 w-3" />
+                    Falta fotografar
+                  </Badge>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
+                {memberNames.length > 0 && (
+                  <span className="flex items-center gap-1">
+                    <Users className="h-3.5 w-3.5 text-primary shrink-0" />
+                    {memberNames.join(" • ")}
+                  </span>
+                )}
+                {team.location && (
+                  <span className="flex items-center gap-1 font-medium text-foreground">
+                    <MapPin className="h-3.5 w-3.5 text-primary shrink-0" />
+                    {team.location}
+                  </span>
+                )}
+                {(team.engineer_name || team.supervisor_name) && (
+                  <span className="flex items-center gap-1">
+                    <GitFork className="h-3.5 w-3.5 text-primary shrink-0" />
+                    {team.engineer_name || "—"} ➔{" "}
+                    <strong className="text-foreground">{team.supervisor_name || "—"}</strong>
+                  </span>
+                )}
+              </div>
+            </div>
+
+            {/* Botões Grandes Mobile-First: Tirar Foto (Câmera) + Galeria */}
+            <div className="flex items-center gap-2 shrink-0 pt-1 sm:pt-0">
+              <label
+                className={`inline-flex items-center justify-center gap-1.5 h-10 px-4 rounded-lg text-xs font-bold shadow-xs cursor-pointer transition-all select-none ${
+                  isBusy
+                    ? "bg-muted text-muted-foreground pointer-events-none"
+                    : "bg-primary hover:bg-primary/90 text-primary-foreground active:scale-95"
+                }`}
+              >
+                {isBusy ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <Camera className="h-4 w-4" />
+                )}
+                <span>{isBusy ? "Salvando..." : "Tirar Foto"}</span>
+                <input
+                  type="file"
+                  accept="image/*"
+                  capture="environment"
+                  className="hidden"
+                  onChange={(e) => {
+                    handleAddPhotos(photoKey, e.target.files);
+                    e.target.value = "";
+                  }}
+                />
+              </label>
+
+              <label
+                className={`inline-flex items-center justify-center gap-1.5 h-10 px-3 rounded-lg border text-xs font-semibold cursor-pointer transition-all select-none ${
+                  isBusy
+                    ? "bg-muted text-muted-foreground pointer-events-none"
+                    : "bg-background hover:bg-muted text-foreground active:scale-95"
+                }`}
+                title="Escolher uma ou várias fotos já tiradas na galeria"
+              >
+                <ImagePlus className="h-4 w-4 text-primary" />
+                <span>Galeria</span>
+                <input
+                  type="file"
+                  accept="image/*"
+                  multiple
+                  className="hidden"
+                  onChange={(e) => {
+                    handleAddPhotos(photoKey, e.target.files);
+                    e.target.value = "";
+                  }}
+                />
+              </label>
+            </div>
+          </div>
+
+          {/* Serviço / Tarefa do Dia (Editável direto aqui se mudou hoje) */}
+          <div className="flex items-center gap-2">
+            <span className="text-[11px] font-semibold text-muted-foreground shrink-0">
+              Serviço de hoje:
+            </span>
+            <Input
+              value={currentTaskVal}
+              onChange={(e) =>
+                setTaskOverrides((prev) => ({ ...prev, [team.id]: e.target.value }))
+              }
+              onBlur={(e) => handleSaveTaskOverrideToTeam(team, e.target.value)}
+              placeholder="Descreva o serviço que a equipe está fazendo hoje..."
+              className="h-8 text-xs bg-muted/30"
+            />
+          </div>
+        </CardHeader>
+
+        {/* Grade de Fotos Tiradas da Equipe */}
+        {hasPhotos && (
+          <CardContent className="p-4 pt-0">
+            <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3 pt-2 border-t">
+              {teamPhotos.map((photo, idx) => (
+                <div
+                  key={photo.id}
+                  className="rounded-xl border bg-muted/20 overflow-hidden flex flex-col"
+                >
+                  <div className="relative aspect-[4/3] bg-slate-100 dark:bg-slate-900 overflow-hidden group">
+                    <img
+                      src={photo.dataUrl}
+                      alt={photo.caption || `Foto ${idx + 1} - ${team.name}`}
+                      onClick={() => setZoomedPhoto(photo)}
+                      className="w-full h-full object-cover cursor-zoom-in"
+                    />
+                    <span className="absolute top-2 left-2 bg-slate-900/85 text-white text-[10px] font-bold px-2 py-0.5 rounded-md">
+                      {photo.capturedAt}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => handleDeletePhoto(photo.id)}
+                      className="absolute top-2 right-2 h-7 w-7 rounded-full bg-red-600/90 hover:bg-red-700 text-white flex items-center justify-center shadow-md cursor-pointer"
+                      title="Remover esta foto"
+                    >
+                      <X className="h-4 w-4" />
+                    </button>
+                  </div>
+
+                  <div className="p-2 space-y-1.5">
+                    <Input
+                      value={photo.caption}
+                      onChange={(e) => handleUpdateCaption(photo.id, e.target.value)}
+                      placeholder={`Legenda da foto ${idx + 1} (opcional)...`}
+                      className="h-7 text-[11px] bg-background"
+                    />
+                    <div className="flex flex-wrap gap-1">
+                      {QUICK_CAPTIONS.slice(0, 3).map((chip) => (
+                        <button
+                          key={chip}
+                          type="button"
+                          onClick={() => handleUpdateCaption(photo.id, chip)}
+                          className="text-[9px] px-1.5 py-0.5 rounded border bg-background hover:bg-primary/10 hover:text-primary text-muted-foreground cursor-pointer transition-colors"
+                        >
+                          {chip}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </CardContent>
+        )}
+      </Card>
+    );
+  };
 
   return (
     <div className="p-4 md:p-8 pb-36 md:pb-28 space-y-5 max-w-6xl mx-auto">
@@ -636,55 +952,91 @@ export default function RdoPage() {
       </div>
 
       {/* ── Barra de Filtros da Ronda ─────────────────────────────────────── */}
-      <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2.5">
-        <div className="relative flex-1">
-          <Search className="absolute left-3 top-2.5 h-4 w-4 text-muted-foreground" />
-          <Input
-            placeholder="Buscar equipe, funcionário, encarregado ou local..."
-            value={searchTerm}
-            onChange={(e) => setSearchTerm(e.target.value)}
-            className="pl-9 h-9 text-xs"
-          />
-        </div>
-
-        <div className="flex flex-wrap items-center gap-1.5">
-          <div className="flex rounded-lg border bg-muted/40 p-0.5 text-xs">
-            {(
-              [
-                { key: "todas", label: `Todas (${visibleTeams.length})` },
-                {
-                  key: "pendentes",
-                  label: `Faltam (${visibleTeams.length - photographedTeamsCount})`,
-                },
-                { key: "fotografadas", label: `Com Foto (${photographedTeamsCount})` },
-              ] as const
-            ).map((tab) => (
-              <button
-                key={tab.key}
-                type="button"
-                onClick={() => setFilterMode(tab.key)}
-                className={`px-2.5 py-1 rounded-md font-semibold transition-all cursor-pointer ${
-                  filterMode === tab.key
-                    ? "bg-background text-foreground shadow-xs"
-                    : "text-muted-foreground hover:text-foreground"
-                }`}
-              >
-                {tab.label}
-              </button>
-            ))}
+      <div className="flex flex-col gap-2.5">
+        <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2.5">
+          <div className="relative flex-1">
+            <Search className="absolute left-3 top-2.5 h-4 w-4 text-muted-foreground" />
+            <Input
+              placeholder="Buscar equipe, funcionário, encarregado ou local..."
+              value={searchTerm}
+              onChange={(e) => setSearchTerm(e.target.value)}
+              className="pl-9 h-9 text-xs"
+            />
           </div>
 
-          {hiddenCount > 0 && (
+          <div className="flex flex-wrap items-center gap-1.5">
+            <div className="flex rounded-lg border bg-muted/40 p-0.5 text-xs">
+              {(
+                [
+                  { key: "todas", label: `Todas (${visibleTeams.length})` },
+                  {
+                    key: "pendentes",
+                    label: `Faltam (${visibleTeams.length - photographedTeamsCount})`,
+                  },
+                  { key: "fotografadas", label: `Com Foto (${photographedTeamsCount})` },
+                ] as const
+              ).map((tab) => (
+                <button
+                  key={tab.key}
+                  type="button"
+                  onClick={() => setFilterMode(tab.key)}
+                  className={`px-2.5 py-1 rounded-md font-semibold transition-all cursor-pointer ${
+                    filterMode === tab.key
+                      ? "bg-background text-foreground shadow-xs"
+                      : "text-muted-foreground hover:text-foreground"
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+
             <Button
-              variant={showHiddenTeams ? "default" : "outline"}
+              variant={groupBySupervisor ? "default" : "outline"}
               size="sm"
-              onClick={() => setShowHiddenTeams(!showHiddenTeams)}
-              className="h-8 text-xs gap-1"
+              onClick={toggleGroupBySupervisor}
+              className={`h-8 text-xs gap-1.5 font-semibold ${
+                groupBySupervisor ? "bg-primary text-primary-foreground shadow-xs" : ""
+              }`}
+              title="Agrupar equipes e organizar o PDF por Encarregado"
             >
-              {showHiddenTeams ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
-              Ocultas ({hiddenCount})
+              <UserCheck className="h-3.5 w-3.5" />
+              Por Encarregado
             </Button>
-          )}
+
+            {availableSupervisors.list.length > 0 && (
+              <select
+                value={selectedSupervisor}
+                onChange={(e) => setSelectedSupervisor(e.target.value)}
+                aria-label="Filtrar por encarregado"
+                className="h-8 px-2.5 rounded-md border border-input bg-background text-xs font-medium text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
+              >
+                <option value="TODOS">Todos Encarregados</option>
+                {availableSupervisors.list.map((sup) => (
+                  <option key={sup.name} value={sup.name}>
+                    {sup.name} ({sup.count})
+                  </option>
+                ))}
+                {availableSupervisors.withoutSupervisor > 0 && (
+                  <option value="__SEM_ENCARREGADO__">
+                    Sem Encarregado ({availableSupervisors.withoutSupervisor})
+                  </option>
+                )}
+              </select>
+            )}
+
+            {hiddenCount > 0 && (
+              <Button
+                variant={showHiddenTeams ? "default" : "outline"}
+                size="sm"
+                onClick={() => setShowHiddenTeams(!showHiddenTeams)}
+                className="h-8 text-xs gap-1"
+              >
+                {showHiddenTeams ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
+                Ocultas ({hiddenCount})
+              </Button>
+            )}
+          </div>
         </div>
       </div>
 
@@ -708,202 +1060,99 @@ export default function RdoPage() {
             Ir para Equipes &amp; Tarefas
           </Link>
         </Card>
-      ) : (
-        <div className="space-y-4">
-          {filteredTeams.map((team) => {
-            const photoKey = getTeamPhotoKey(team);
-            const teamPhotos = photosByKey[photoKey] || [];
-            const hasPhotos = teamPhotos.length > 0;
-            const isBusy = isProcessingPhotoFor === photoKey;
-            const currentTaskVal = taskOverrides[team.id] ?? team.task_description ?? "";
-
-            const memberNames = team.employee_ids
-              .map((id) => {
-                const emp = employees.find((e) => e.id === id);
-                return emp ? emp.nickname || emp.name : null;
-              })
-              .filter(Boolean);
+      ) : filteredTeams.length === 0 ? (
+        <Card className="border-dashed p-8 text-center space-y-2">
+          <Search className="h-8 w-8 text-muted-foreground mx-auto" />
+          <h3 className="font-semibold text-sm">Nenhuma equipe encontrada para os filtros atuais</h3>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => {
+              setSearchTerm("");
+              setFilterMode("todas");
+              setSelectedSupervisor("TODOS");
+            }}
+            className="text-xs mt-1"
+          >
+            Limpar Filtros
+          </Button>
+        </Card>
+      ) : groupBySupervisor ? (
+        <div className="space-y-5">
+          {groupedBySupervisor.map((group) => {
+            const isCollapsed = Boolean(collapsedSupervisors[group.key]);
+            const allDone = group.teams.length > 0 && group.photographedCount === group.teams.length;
 
             return (
-              <Card
-                key={team.id}
-                className={`shadow-xs border-l-4 transition-all ${
-                  hasPhotos
-                    ? "border-l-emerald-500 border-emerald-200/80 dark:border-emerald-900/60"
-                    : "border-l-amber-400"
-                }`}
+              <div
+                key={group.key}
+                className="rounded-xl border bg-muted/15 overflow-hidden shadow-xs"
               >
-                <CardHeader className="p-4 pb-3 space-y-2.5">
-                  <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2">
-                    <div className="space-y-1 min-w-0 flex-1">
+                <button
+                  type="button"
+                  onClick={() => toggleSupervisorCollapse(group.key)}
+                  className="w-full px-4 py-3 bg-muted/40 hover:bg-muted/60 border-b flex items-center justify-between gap-3 text-left transition-colors cursor-pointer"
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <div
+                      className={`h-8 w-8 rounded-lg flex items-center justify-center shrink-0 ${
+                        allDone
+                          ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300"
+                          : "bg-primary/10 text-primary"
+                      }`}
+                    >
+                      <UserCheck className="h-4 w-4" />
+                    </div>
+                    <div className="min-w-0">
                       <div className="flex items-center gap-2 flex-wrap">
-                        <CardTitle className="text-base font-bold text-foreground">
-                          {team.name}
-                        </CardTitle>
-                        {hasPhotos ? (
-                          <Badge className="bg-emerald-600 text-white text-[10px] py-0 px-2 gap-1">
-                            <CheckCircle2 className="h-3 w-3" />
-                            {teamPhotos.length} foto{teamPhotos.length !== 1 ? "s" : ""}
-                          </Badge>
-                        ) : (
-                          <Badge
-                            variant="outline"
-                            className="bg-amber-50 text-amber-800 border-amber-300 text-[10px] py-0 px-2 gap-1"
-                          >
-                            <Clock className="h-3 w-3" />
-                            Falta fotografar
-                          </Badge>
-                        )}
-                      </div>
-
-                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
-                        {memberNames.length > 0 && (
-                          <span className="flex items-center gap-1">
-                            <Users className="h-3.5 w-3.5 text-primary shrink-0" />
-                            {memberNames.join(" • ")}
-                          </span>
-                        )}
-                        {team.location && (
-                          <span className="flex items-center gap-1 font-medium text-foreground">
-                            <MapPin className="h-3.5 w-3.5 text-primary shrink-0" />
-                            {team.location}
-                          </span>
-                        )}
-                        {(team.engineer_name || team.supervisor_name) && (
-                          <span className="flex items-center gap-1">
-                            <GitFork className="h-3.5 w-3.5 text-primary shrink-0" />
-                            {team.engineer_name || "—"} ➔{" "}
-                            <strong className="text-foreground">{team.supervisor_name || "—"}</strong>
+                        <span className="font-bold text-sm text-foreground truncate">
+                          {group.supervisorName}
+                        </span>
+                        {group.engineers.length > 0 && (
+                          <span className="text-[11px] text-muted-foreground">
+                            (Eng.: {group.engineers.join(", ")})
                           </span>
                         )}
                       </div>
-                    </div>
-
-                    {/* Botões Grandes Mobile-First: Tirar Foto (Câmera) + Galeria */}
-                    <div className="flex items-center gap-2 shrink-0 pt-1 sm:pt-0">
-                      <label
-                        className={`inline-flex items-center justify-center gap-1.5 h-10 px-4 rounded-lg text-xs font-bold shadow-xs cursor-pointer transition-all select-none ${
-                          isBusy
-                            ? "bg-muted text-muted-foreground pointer-events-none"
-                            : "bg-primary hover:bg-primary/90 text-primary-foreground active:scale-95"
-                        }`}
-                      >
-                        {isBusy ? (
-                          <Loader2 className="h-4 w-4 animate-spin" />
-                        ) : (
-                          <Camera className="h-4 w-4" />
-                        )}
-                        <span>{isBusy ? "Salvando..." : "Tirar Foto"}</span>
-                        <input
-                          type="file"
-                          accept="image/*"
-                          capture="environment"
-                          className="hidden"
-                          onChange={(e) => {
-                            handleAddPhotos(photoKey, e.target.files);
-                            e.target.value = "";
-                          }}
-                        />
-                      </label>
-
-                      <label
-                        className={`inline-flex items-center justify-center gap-1.5 h-10 px-3 rounded-lg border text-xs font-semibold cursor-pointer transition-all select-none ${
-                          isBusy
-                            ? "bg-muted text-muted-foreground pointer-events-none"
-                            : "bg-background hover:bg-muted text-foreground active:scale-95"
-                        }`}
-                        title="Escolher uma ou várias fotos já tiradas na galeria"
-                      >
-                        <ImagePlus className="h-4 w-4 text-primary" />
-                        <span>Galeria</span>
-                        <input
-                          type="file"
-                          accept="image/*"
-                          multiple
-                          className="hidden"
-                          onChange={(e) => {
-                            handleAddPhotos(photoKey, e.target.files);
-                            e.target.value = "";
-                          }}
-                        />
-                      </label>
+                      <p className="text-[11px] text-muted-foreground">
+                        {group.teams.length} equipe{group.teams.length !== 1 ? "s" : ""} •{" "}
+                        {group.totalPhotos} foto{group.totalPhotos !== 1 ? "s" : ""} tirada
+                        {group.totalPhotos !== 1 ? "s" : ""}
+                      </p>
                     </div>
                   </div>
 
-                  {/* Serviço / Tarefa do Dia (Editável direto aqui se mudou hoje) */}
-                  <div className="flex items-center gap-2">
-                    <span className="text-[11px] font-semibold text-muted-foreground shrink-0">
-                      Serviço de hoje:
-                    </span>
-                    <Input
-                      value={currentTaskVal}
-                      onChange={(e) =>
-                        setTaskOverrides((prev) => ({ ...prev, [team.id]: e.target.value }))
+                  <div className="flex items-center gap-2 shrink-0">
+                    <Badge
+                      variant={allDone ? "default" : "outline"}
+                      className={
+                        allDone
+                          ? "bg-emerald-600 text-white text-[10px] py-0.5 px-2"
+                          : "bg-background text-foreground text-[10px] py-0.5 px-2"
                       }
-                      onBlur={(e) => handleSaveTaskOverrideToTeam(team, e.target.value)}
-                      placeholder="Descreva o serviço que a equipe está fazendo hoje..."
-                      className="h-8 text-xs bg-muted/30"
-                    />
+                    >
+                      {group.photographedCount}/{group.teams.length} fotografadas
+                    </Badge>
+                    {isCollapsed ? (
+                      <ChevronRight className="h-4 w-4 text-muted-foreground" />
+                    ) : (
+                      <ChevronDown className="h-4 w-4 text-muted-foreground" />
+                    )}
                   </div>
-                </CardHeader>
+                </button>
 
-                {/* Grade de Fotos Tiradas da Equipe */}
-                {hasPhotos && (
-                  <CardContent className="p-4 pt-0">
-                    <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3 pt-2 border-t">
-                      {teamPhotos.map((photo, idx) => (
-                        <div
-                          key={photo.id}
-                          className="rounded-xl border bg-muted/20 overflow-hidden flex flex-col"
-                        >
-                          <div className="relative aspect-[4/3] bg-slate-100 dark:bg-slate-900 overflow-hidden group">
-                            <img
-                              src={photo.dataUrl}
-                              alt={photo.caption || `Foto ${idx + 1} - ${team.name}`}
-                              onClick={() => setZoomedPhoto(photo)}
-                              className="w-full h-full object-cover cursor-zoom-in"
-                            />
-                            <span className="absolute top-2 left-2 bg-slate-900/85 text-white text-[10px] font-bold px-2 py-0.5 rounded-md">
-                              {photo.capturedAt}
-                            </span>
-                            <button
-                              type="button"
-                              onClick={() => handleDeletePhoto(photo.id)}
-                              className="absolute top-2 right-2 h-7 w-7 rounded-full bg-red-600/90 hover:bg-red-700 text-white flex items-center justify-center shadow-md cursor-pointer"
-                              title="Remover esta foto"
-                            >
-                              <X className="h-4 w-4" />
-                            </button>
-                          </div>
-
-                          <div className="p-2 space-y-1.5">
-                            <Input
-                              value={photo.caption}
-                              onChange={(e) => handleUpdateCaption(photo.id, e.target.value)}
-                              placeholder={`Legenda da foto ${idx + 1} (opcional)...`}
-                              className="h-7 text-[11px] bg-background"
-                            />
-                            <div className="flex flex-wrap gap-1">
-                              {QUICK_CAPTIONS.slice(0, 3).map((chip) => (
-                                <button
-                                  key={chip}
-                                  type="button"
-                                  onClick={() => handleUpdateCaption(photo.id, chip)}
-                                  className="text-[9px] px-1.5 py-0.5 rounded border bg-background hover:bg-primary/10 hover:text-primary text-muted-foreground cursor-pointer transition-colors"
-                                >
-                                  {chip}
-                                </button>
-                              ))}
-                            </div>
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  </CardContent>
+                {!isCollapsed && (
+                  <div className="p-3 sm:p-4 space-y-3">
+                    {group.teams.map((team) => renderTeamCard(team))}
+                  </div>
                 )}
-              </Card>
+              </div>
             );
           })}
+        </div>
+      ) : (
+        <div className="space-y-4">
+          {filteredTeams.map((team) => renderTeamCard(team))}
         </div>
       )}
 

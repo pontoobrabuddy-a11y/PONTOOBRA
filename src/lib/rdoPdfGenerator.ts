@@ -8,6 +8,7 @@ export interface RdoTeamSection {
   name: string;
   membersText: string;
   commandText: string;
+  supervisorGroup?: string;
   location: string;
   taskDescription: string;
   statusLabel: string;
@@ -23,6 +24,7 @@ export interface RdoPdfPayload {
   reporterName: string;
   worksiteName: string;
   generalNotes: string;
+  groupBySupervisor?: boolean;
   manpower: {
     totalActive: number;
     present: number;
@@ -174,8 +176,23 @@ export async function generateAndDownloadRdoPdf(payload: RdoPdfPayload): Promise
   const colW = (contentW - photoGap) / 2;
   const photoBoxH = 60; // altura de cada moldura fotográfica (mm)
 
+  let lastSupervisorGroup: string | null = null;
+
   for (let sIdx = 0; sIdx < payload.sections.length; sIdx++) {
     const sec = payload.sections[sIdx];
+
+    // Faixa separadora de Encarregado quando a organização por encarregado está ativa
+    if (payload.groupBySupervisor && sec.supervisorGroup && sec.supervisorGroup !== lastSupervisorGroup) {
+      lastSupervisorGroup = sec.supervisorGroup;
+      ensureSpace(24);
+      doc.setFillColor(30, 41, 59); // Slate-800
+      doc.roundedRect(margin, y, contentW, 7.5, 1.5, 1.5, "F");
+      doc.setFont("helvetica", "bold");
+      doc.setFontSize(8.5);
+      doc.setTextColor(255, 255, 255);
+      doc.text(`ENCARREGADO: ${sec.supervisorGroup.toUpperCase()}`, margin + 4, y + 5);
+      y += 9.5;
+    }
 
     // Prepara texto quebrado para saber a altura exata do cabeçalho da equipe
     doc.setFont("helvetica", "normal");

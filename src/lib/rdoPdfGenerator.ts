@@ -1,0 +1,397 @@
+import { jsPDF } from "jspdf";
+import { RdoTempPhoto } from "./rdoPhotoStore";
+
+export type WeatherOption = "sol" | "nublado" | "chuva";
+
+export interface RdoTeamSection {
+  id: string;
+  name: string;
+  membersText: string;
+  commandText: string;
+  location: string;
+  taskDescription: string;
+  statusLabel: string;
+  photos: RdoTempPhoto[];
+}
+
+export interface RdoPdfPayload {
+  date: string; // YYYY-MM-DD
+  dateFormatted: string;
+  weekdayFormatted: string;
+  weatherMorning: WeatherOption;
+  weatherAfternoon: WeatherOption;
+  reporterName: string;
+  worksiteName: string;
+  generalNotes: string;
+  manpower: {
+    totalActive: number;
+    present: number;
+    halfPresence: number;
+    absent: number;
+    justified: number;
+    suspended: number;
+  };
+  sections: RdoTeamSection[];
+}
+
+const WEATHER_LABELS: Record<WeatherOption, string> = {
+  sol: "Ensolarado / Bom",
+  nublado: "Nublado",
+  chuva: "Chuvoso",
+};
+
+const LOGO_URL = "https://i.postimg.cc/vDR995Gc/LOGO-BUDDY-TO-WEB-DESIGN.jpg";
+
+async function loadLogoDataUrl(): Promise<string | null> {
+  try {
+    const res = await fetch(LOGO_URL, { mode: "cors" });
+    if (!res.ok) return null;
+    const blob = await res.blob();
+    return await new Promise<string | null>((resolve) => {
+      const reader = new FileReader();
+      reader.onloadend = () => resolve(typeof reader.result === "string" ? reader.result : null);
+      reader.onerror = () => resolve(null);
+      reader.readAsDataURL(blob);
+    });
+  } catch {
+    return null;
+  }
+}
+
+export async function generateAndDownloadRdoPdf(payload: RdoPdfPayload): Promise<string> {
+  const doc = new jsPDF({
+    orientation: "portrait",
+    unit: "mm",
+    format: "a4",
+    compress: true,
+  });
+
+  const pageW = 210;
+  const pageH = 297;
+  const margin = 12;
+  const contentW = pageW - margin * 2;
+  let y = margin;
+
+  const logoDataUrl = await loadLogoDataUrl();
+
+  const ensureSpace = (neededHeight: number) => {
+    if (y + neededHeight > pageH - 16) {
+      doc.addPage();
+      y = margin + 4;
+    }
+  };
+
+  // ── 1. CABEÇALHO EXECUTIVO ─────────────────────────────────────────────────
+  doc.setFillColor(15, 23, 42); // Slate-900
+  doc.roundedRect(margin, y, contentW, 24, 2.5, 2.5, "F");
+
+  if (logoDataUrl) {
+    try {
+      doc.setFillColor(255, 255, 255);
+      doc.roundedRect(margin + 3, y + 3, 28, 18, 1.5, 1.5, "F");
+      doc.addImage(logoDataUrl, "JPEG", margin + 4.5, y + 4.5, 25, 15, undefined, "FAST");
+    } catch {}
+  }
+
+  const titleX = logoDataUrl ? margin + 35 : margin + 5;
+  doc.setTextColor(255, 255, 255);
+  doc.setFont("helvetica", "bold");
+  doc.setFontSize(13.5);
+  doc.text("RELATÓRIO DIÁRIO DE OBRA (RDO FOTOGRÁFICO)", titleX, y + 9.5);
+
+  doc.setFont("helvetica", "normal");
+  doc.setFontSize(8.5);
+  doc.setTextColor(203, 213, 225);
+  doc.text(
+    `${payload.worksiteName || "Buddy & Genecy Construtora LTDA"}  •  CNPJ: 50.251.097/0001-83`,
+    titleX,
+    y + 15.2
+  );
+  doc.text(
+    `Data: ${payload.dateFormatted} (${payload.weekdayFormatted})   |   Responsável: ${payload.reporterName || "Apontamento de Obra"}`,
+    titleX,
+    y + 20.2
+  );
+
+  y += 28;
+
+  // ── 2. QUADRO DE CLIMA & EFETIVO DO DIA ────────────────────────────────────
+  doc.setFillColor(248, 250, 252);
+  doc.setDrawColor(203, 213, 225);
+  doc.roundedRect(margin, y, contentW, 18, 2, 2, "FD");
+
+  // Clima (Esquerda)
+  doc.setTextColor(71, 85, 105);
+  doc.setFont("helvetica", "bold");
+  doc.setFontSize(7.5);
+  doc.text("CONDIÇÃO CLIMÁTICA", margin + 4, y + 5.5);
+
+  doc.setTextColor(15, 23, 42);
+  doc.setFont("helvetica", "normal");
+  doc.setFontSize(8.5);
+  doc.text(`Manhã: ${WEATHER_LABELS[payload.weatherMorning]}`, margin + 4, y + 10.8);
+  doc.text(`Tarde: ${WEATHER_LABELS[payload.weatherAfternoon]}`, margin + 4, y + 15.2);
+
+  // Linha divisória vertical
+  doc.setDrawColor(226, 232, 240);
+  doc.line(margin + 58, y + 3, margin + 58, y + 15);
+
+  // Efetivo (Direita)
+  const efX = margin + 62;
+  doc.setTextColor(71, 85, 105);
+  doc.setFont("helvetica", "bold");
+  doc.setFontSize(7.5);
+  doc.text("RESUMO DO EFETIVO EM OBRA (PONTO DO DIA)", efX, y + 5.5);
+
+  const totalPhotosAll = payload.sections.reduce((acc, s) => acc + s.photos.length, 0);
+  const kpis = [
+    { lbl: "Presentes", val: String(payload.manpower.present), color: [5, 150, 105] as [number, number, number] },
+    { lbl: "Meia Pres.", val: String(payload.manpower.halfPresence), color: [217, 119, 6] as [number, number, number] },
+    { lbl: "Faltas", val: String(payload.manpower.absent), color: [220, 38, 38] as [number, number, number] },
+    { lbl: "Justif.", val: String(payload.manpower.justified), color: [180, 83, 9] as [number, number, number] },
+    { lbl: "Equipes", val: String(payload.sections.length), color: [37, 99, 235] as [number, number, number] },
+    { lbl: "Fotos", val: String(totalPhotosAll), color: [15, 23, 42] as [number, number, number] },
+  ];
+
+  const kpiStep = (contentW - 64) / kpis.length;
+  kpis.forEach((k, idx) => {
+    const xPos = efX + idx * kpiStep;
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(11);
+    doc.setTextColor(k.color[0], k.color[1], k.color[2]);
+    doc.text(k.val, xPos, y + 12);
+
+    doc.setFont("helvetica", "normal");
+    doc.setFontSize(6.8);
+    doc.setTextColor(100, 116, 139);
+    doc.text(k.lbl, xPos, y + 15.6);
+  });
+
+  y += 23;
+
+  // ── 3. SEÇÕES POR EQUIPE + FOTOS EM GRADE 2xN ──────────────────────────────
+  const photoGap = 4;
+  const colW = (contentW - photoGap) / 2;
+  const photoBoxH = 60; // altura de cada moldura fotográfica (mm)
+
+  for (let sIdx = 0; sIdx < payload.sections.length; sIdx++) {
+    const sec = payload.sections[sIdx];
+
+    // Prepara texto quebrado para saber a altura exata do cabeçalho da equipe
+    doc.setFont("helvetica", "normal");
+    doc.setFontSize(8.2);
+    const taskLines = doc.splitTextToSize(
+      `Serviço / Tarefa: ${sec.taskDescription || "Não especificado"}`,
+      contentW - 8
+    );
+    const memberLines = sec.membersText
+      ? doc.splitTextToSize(`Integrantes: ${sec.membersText}`, contentW - 8)
+      : [];
+
+    const headerH =
+      10 +
+      taskLines.length * 4 +
+      memberLines.length * 3.8 +
+      (sec.commandText || sec.location ? 4.5 : 0);
+
+    // Garante que o cabeçalho da equipe não fique órfão no fim da página
+    const minBlockNeeded = headerH + (sec.photos.length > 0 ? photoBoxH + 14 : 6);
+    ensureSpace(minBlockNeeded);
+
+    // Cabeçalho da Equipe
+    doc.setFillColor(241, 245, 249);
+    doc.setDrawColor(203, 213, 225);
+    doc.roundedRect(margin, y, contentW, headerH, 2, 2, "FD");
+
+    // Faixa lateral de destaque azul escuro
+    doc.setFillColor(15, 23, 42);
+    doc.rect(margin, y, 2.2, headerH, "F");
+
+    let curY = y + 5.5;
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(10);
+    doc.setTextColor(15, 23, 42);
+    doc.text(`${sIdx + 1}. ${sec.name}`, margin + 5, curY);
+
+    // Badge de status e contagem de fotos à direita
+    const badgeText = `${sec.statusLabel}  •  ${sec.photos.length} foto${sec.photos.length !== 1 ? "s" : ""}`;
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(7.5);
+    doc.setTextColor(51, 65, 85);
+    doc.text(badgeText, margin + contentW - 4, curY, { align: "right" });
+
+    curY += 4.5;
+
+    if (sec.commandText || sec.location) {
+      doc.setFont("helvetica", "normal");
+      doc.setFontSize(7.8);
+      doc.setTextColor(71, 85, 105);
+      const metaParts: string[] = [];
+      if (sec.location) metaParts.push(`Local/Frente: ${sec.location}`);
+      if (sec.commandText) metaParts.push(`Comando: ${sec.commandText}`);
+      doc.text(metaParts.join("   |   "), margin + 5, curY);
+      curY += 4.2;
+    }
+
+    if (memberLines.length > 0) {
+      doc.setFont("helvetica", "normal");
+      doc.setFontSize(7.8);
+      doc.setTextColor(51, 65, 85);
+      doc.text(memberLines, margin + 5, curY);
+      curY += memberLines.length * 3.8;
+    }
+
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(8.2);
+    doc.setTextColor(15, 23, 42);
+    doc.text(taskLines, margin + 5, curY);
+
+    y += headerH + 3;
+
+    // Grade de Fotos (2 colunas por linha)
+    if (sec.photos.length === 0) {
+      doc.setFont("helvetica", "italic");
+      doc.setFontSize(7.8);
+      doc.setTextColor(148, 163, 184);
+      doc.text("Nenhuma foto registrada para esta equipe nesta ronda.", margin + 5, y + 3);
+      y += 8;
+    } else {
+      for (let i = 0; i < sec.photos.length; i += 2) {
+        const pair = sec.photos.slice(i, i + 2);
+        const captionH = 8.5;
+        const rowH = photoBoxH + captionH + 3;
+
+        ensureSpace(rowH);
+
+        pair.forEach((photo, colIdx) => {
+          const boxX = margin + colIdx * (colW + photoGap);
+          const boxY = y;
+
+          // Moldura externa
+          doc.setFillColor(255, 255, 255);
+          doc.setDrawColor(203, 213, 225);
+          doc.roundedRect(boxX, boxY, colW, photoBoxH + captionH, 1.5, 1.5, "FD");
+
+          // Área da foto com preservação de proporção (contain)
+          const imgPad = 1.5;
+          const maxImgW = colW - imgPad * 2;
+          const maxImgH = photoBoxH - imgPad * 2;
+          const ratio = photo.width && photo.height ? photo.width / photo.height : 4 / 3;
+
+          let drawW = maxImgW;
+          let drawH = drawW / ratio;
+          if (drawH > maxImgH) {
+            drawH = maxImgH;
+            drawW = drawH * ratio;
+          }
+
+          const imgX = boxX + (colW - drawW) / 2;
+          const imgY = boxY + imgPad + (maxImgH - drawH) / 2;
+
+          // Fundo cinza clarinho atrás da foto
+          doc.setFillColor(241, 245, 249);
+          doc.rect(boxX + imgPad, boxY + imgPad, maxImgW, maxImgH, "F");
+
+          try {
+            doc.addImage(photo.dataUrl, "JPEG", imgX, imgY, drawW, drawH, undefined, "FAST");
+          } catch {}
+
+          // Selo de horário no canto superior direito da foto
+          doc.setFillColor(15, 23, 42);
+          doc.roundedRect(boxX + colW - 16, boxY + 2.5, 13.5, 4.8, 1, 1, "F");
+          doc.setFont("helvetica", "bold");
+          doc.setFontSize(6.5);
+          doc.setTextColor(255, 255, 255);
+          doc.text(photo.capturedAt || "--:--", boxX + colW - 9.25, boxY + 5.8, { align: "center" });
+
+          // Legenda abaixo da foto
+          doc.setFont("helvetica", "normal");
+          doc.setFontSize(7.5);
+          doc.setTextColor(30, 41, 59);
+          const capText = photo.caption?.trim()
+            ? photo.caption.trim()
+            : `Foto ${i + colIdx + 1} — ${sec.name} (${photo.capturedAt})`;
+          const trimmedCap = doc.splitTextToSize(capText, colW - 4)[0] || capText;
+          doc.text(trimmedCap, boxX + 2.5, boxY + photoBoxH + 5.2);
+        });
+
+        y += rowH;
+      }
+    }
+
+    y += 3;
+  }
+
+  // ── 4. OCORRÊNCIAS GERAIS DO DIA ───────────────────────────────────────────
+  if (payload.generalNotes.trim()) {
+    doc.setFont("helvetica", "normal");
+    doc.setFontSize(8.5);
+    const noteLines = doc.splitTextToSize(payload.generalNotes.trim(), contentW - 8);
+    const boxH = Math.max(16, noteLines.length * 4.4 + 10);
+    ensureSpace(boxH + 6);
+
+    doc.setFillColor(255, 251, 235);
+    doc.setDrawColor(252, 211, 77);
+    doc.roundedRect(margin, y, contentW, boxH, 2, 2, "FD");
+
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(8);
+    doc.setTextColor(146, 64, 14);
+    doc.text("OCORRÊNCIAS E OBSERVAÇÕES GERAIS DA OBRA", margin + 4, y + 5.5);
+
+    doc.setFont("helvetica", "normal");
+    doc.setFontSize(8.5);
+    doc.setTextColor(30, 41, 59);
+    doc.text(noteLines, margin + 4, y + 10.5);
+
+    y += boxH + 6;
+  }
+
+  // ── 5. CAMPO DE ASSINATURAS ────────────────────────────────────────────────
+  ensureSpace(26);
+  y += 8;
+  const sigW = (contentW - 18) / 2;
+
+  doc.setDrawColor(100, 116, 139);
+  doc.line(margin, y + 8, margin + sigW, y + 8);
+  doc.line(margin + sigW + 18, y + 8, margin + contentW, y + 8);
+
+  doc.setFont("helvetica", "bold");
+  doc.setFontSize(8);
+  doc.setTextColor(30, 41, 59);
+  doc.text(payload.reporterName || "Apontador / Encarregado de Obra", margin + sigW / 2, y + 12.5, {
+    align: "center",
+  });
+  doc.text("Engenheiro Responsável / Fiscalização", margin + sigW + 18 + sigW / 2, y + 12.5, {
+    align: "center",
+  });
+
+  doc.setFont("helvetica", "normal");
+  doc.setFontSize(7);
+  doc.setTextColor(100, 116, 139);
+  doc.text("Responsável pelo Registro Fotográfico", margin + sigW / 2, y + 16, { align: "center" });
+  doc.text("Buddy & Genecy Construtora LTDA", margin + sigW + 18 + sigW / 2, y + 16, { align: "center" });
+
+  // ── 6. RODAPÉ E NUMERAÇÃO DE PÁGINAS ───────────────────────────────────────
+  const totalPages = doc.getNumberOfPages();
+  const generatedNow = new Date().toLocaleString("pt-BR");
+  for (let p = 1; p <= totalPages; p++) {
+    doc.setPage(p);
+    doc.setDrawColor(226, 232, 240);
+    doc.line(margin, pageH - 11, pageW - margin, pageH - 11);
+    doc.setFont("helvetica", "normal");
+    doc.setFontSize(7);
+    doc.setTextColor(148, 163, 184);
+    doc.text(
+      `PontoObra — RDO Fotográfico de ${payload.dateFormatted} • Gerado em ${generatedNow}`,
+      margin,
+      pageH - 7
+    );
+    doc.text(`Página ${p} de ${totalPages}`, pageW - margin, pageH - 7, { align: "right" });
+  }
+
+  const [yy, mm, dd] = payload.date.split("-");
+  const fileName = `RDO_Obra_${dd}-${mm}-${yy}.pdf`;
+  doc.save(fileName);
+  return fileName;
+}

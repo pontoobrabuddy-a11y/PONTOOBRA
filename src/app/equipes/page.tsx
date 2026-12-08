@@ -104,6 +104,7 @@ export default function EquipesPage() {
   const { employees, attendance } = useStore();
   const {
     teams,
+    inheritedFromDate,
     historyTeams,
     isLoading,
     isLoadingHistory,
@@ -1188,6 +1189,11 @@ export default function EquipesPage() {
             Equipes & Tarefas Diárias
           </h1>
           <p className="text-sm text-muted-foreground capitalize">{formattedDateTitle}</p>
+          {inheritedFromDate && (
+            <p className="text-xs text-emerald-700 dark:text-emerald-400 mt-1 font-medium">
+              Equipes fixas carregadas automaticamente (base de {formatBrDate(inheritedFromDate)}) — edite apenas se houver mudança hoje.
+            </p>
+          )}
         </div>
 
         {/* Date Selector Navigation */}

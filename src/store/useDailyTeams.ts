@@ -22,6 +22,8 @@ export interface DailyTeam {
 
 interface DailyTeamsState {
   teams: DailyTeam[];
+  activeDate: string;
+  inheritedFromDate: string | null; // Se preenchido, as equipes exibidas são fixas herdadas da última escala cadastrada
   historyTeams: DailyTeam[];
   isLoading: boolean;
   isLoadingHistory: boolean;
@@ -77,291 +79,429 @@ const mapRowToDailyTeam = (row: any): DailyTeam => ({
   updated_at: row.updated_at,
 });
 
-export const useDailyTeams = create<DailyTeamsState>()((set, get) => ({
-  teams: [],
-  historyTeams: [],
-  isLoading: false,
-  isLoadingHistory: false,
-  error: null,
+const generateId = () =>
+  typeof crypto !== 'undefined' && crypto.randomUUID
+    ? crypto.randomUUID()
+    : `team_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
 
-  fetchTeamsForDate: async (date: string) => {
-    set({ isLoading: true, error: null });
-    const localTeams = getLocalTeams();
-    const currentCached = localTeams.filter(t => t.date === date);
-
-    // Initial local cache hydration
-    set({ teams: currentCached, isLoading: true });
-
-    try {
-      const supabase = createClient();
-      const { data, error } = await supabase
-        .from('daily_teams')
-        .select('*')
-        .eq('date', date)
-        .order('created_at', { ascending: true });
-
-      if (error) {
-        console.warn('daily_teams Supabase aviso/fallback:', error.message);
-        set({ teams: currentCached, isLoading: false });
-        return currentCached;
-      }
-
-      const formatted: DailyTeam[] = (data || []).map(mapRowToDailyTeam);
-
-      // Merge into local storage for this date
-      const others = localTeams.filter(t => t.date !== date);
-      saveLocalTeams([...others, ...formatted]);
-
-      set({ teams: formatted, isLoading: false });
-      return formatted;
-    } catch (err: any) {
-      console.warn('Erro ao consultar Supabase daily_teams, usando local:', err);
-      set({ teams: currentCached, isLoading: false });
-      return currentCached;
-    }
-  },
-
-  fetchAllHistoryTeams: async () => {
-    set({ isLoadingHistory: true });
-    const localTeams = getLocalTeams();
-
-    try {
-      const supabase = createClient();
-      const { data, error } = await supabase
-        .from('daily_teams')
-        .select('*')
-        .order('date', { ascending: false })
-        .order('created_at', { ascending: true });
-
-      if (!error && data) {
-        const remoteTeams = data.map(mapRowToDailyTeam);
-        // Merge remote with any local-only teams
-        const remoteIds = new Set(remoteTeams.map(t => t.id));
-        const localOnly = localTeams.filter(t => !remoteIds.has(t.id));
-        const merged = [...remoteTeams, ...localOnly].sort((a, b) => b.date.localeCompare(a.date));
-        saveLocalTeams(merged);
-        set({ historyTeams: merged, isLoadingHistory: false });
-        return merged;
-      }
-    } catch (err) {
-      console.warn('Fallback local para histórico de equipes:', err);
+export const useDailyTeams = create<DailyTeamsState>()((set, get) => {
+  // Materialize inherited fixed teams onto `activeDate` before mutating so past dates remain untouched
+  const materializeInheritedTeamsIfNeeded = async (
+    targetId?: string
+  ): Promise<{ idMap: Record<string, string>; newTargetId?: string }> => {
+    const state = get();
+    if (!state.inheritedFromDate || !state.activeDate) {
+      return { idMap: {}, newTargetId: targetId };
     }
 
-    const sortedLocal = [...localTeams].sort((a, b) => b.date.localeCompare(a.date));
-    set({ historyTeams: sortedLocal, isLoadingHistory: false });
-    return sortedLocal;
-  },
-
-  fetchPreviewTeamsForDate: async (sourceDate: string) => {
-    try {
-      const supabase = createClient();
-      const { data, error } = await supabase
-        .from('daily_teams')
-        .select('*')
-        .eq('date', sourceDate)
-        .order('created_at', { ascending: true });
-
-      if (!error && data && data.length > 0) {
-        return data.map(mapRowToDailyTeam);
-      }
-    } catch {
-      // fallback
-    }
-    const localTeams = getLocalTeams();
-    return localTeams.filter(t => t.date === sourceDate);
-  },
-
-  findLastDateWithTeams: async (beforeDate: string) => {
-    try {
-      const supabase = createClient();
-      // Find the latest date strictly before `beforeDate`
-      const { data: latestRow, error } = await supabase
-        .from('daily_teams')
-        .select('date')
-        .lt('date', beforeDate)
-        .order('date', { ascending: false })
-        .limit(1);
-
-      if (!error && latestRow && latestRow.length > 0) {
-        const lastDate = latestRow[0].date;
-        const { data: teamsData } = await supabase
-          .from('daily_teams')
-          .select('*')
-          .eq('date', lastDate)
-          .order('created_at', { ascending: true });
-
-        if (teamsData && teamsData.length > 0) {
-          return {
-            date: lastDate,
-            teams: teamsData.map(mapRowToDailyTeam),
-          };
-        }
-      }
-    } catch {
-      // fallback to local storage
-    }
-
-    const localTeams = getLocalTeams().filter(t => t.date < beforeDate);
-    if (localTeams.length === 0) return null;
-
-    const dates = Array.from(new Set(localTeams.map(t => t.date))).sort().reverse();
-    const lastDate = dates[0];
-    return {
-      date: lastDate,
-      teams: localTeams.filter(t => t.date === lastDate),
-    };
-  },
-
-  createTeam: async (teamData) => {
-    const tempId = typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `team_${Date.now()}`;
+    const targetDate = state.activeDate;
+    const inheritedTeams = state.teams;
+    const idMap: Record<string, string> = {};
     const now = new Date().toISOString();
-    const newTeam: DailyTeam = {
-      ...teamData,
-      id: tempId,
-      is_hidden: Boolean(teamData.is_hidden),
-      engineer_name: teamData.engineer_name || '',
-      supervisor_name: teamData.supervisor_name || '',
-      parent_team_id: teamData.parent_team_id || '',
-      created_at: now,
-      updated_at: now,
-    };
 
-    // Update state & local storage immediately
-    const current = get().teams;
-    const updated = [...current, newTeam];
-    set({ teams: updated });
-
-    const allLocal = getLocalTeams();
-    saveLocalTeams([...allLocal.filter(t => t.id !== newTeam.id), newTeam]);
-
-    // Try Supabase insert
-    try {
-      const supabase = createClient();
-      const { data, error } = await supabase
-        .from('daily_teams')
-        .insert([{
-          id: tempId,
-          date: teamData.date,
-          name: teamData.name,
-          employee_ids: teamData.employee_ids,
-          task_description: teamData.task_description,
-          location: teamData.location || '',
-          status: teamData.status || 'em_andamento',
-          notes: teamData.notes || '',
-          is_hidden: Boolean(teamData.is_hidden),
-          engineer_name: teamData.engineer_name || '',
-          supervisor_name: teamData.supervisor_name || '',
-          parent_team_id: teamData.parent_team_id || '',
-        }])
-        .select()
-        .single();
-
-      if (!error && data) {
-        const syncedTeam = mapRowToDailyTeam(data);
-        const syncedList = get().teams.map(t => t.id === tempId ? syncedTeam : t);
-        set({ teams: syncedList });
-        const currentAll = getLocalTeams().map(t => t.id === tempId ? syncedTeam : t);
-        saveLocalTeams(currentAll);
-        return syncedTeam;
-      }
-    } catch (err) {
-      console.warn('Erro ao salvar equipe no Supabase, mantido em cache local:', err);
-    }
-
-    return newTeam;
-  },
-
-  updateTeam: async (id: string, updates: Partial<DailyTeam>) => {
-    const current = get().teams;
-    const now = new Date().toISOString();
-    const updated = current.map(t => t.id === id ? { ...t, ...updates, updated_at: now } : t);
-    const updatedHistory = get().historyTeams.map(t => t.id === id ? { ...t, ...updates, updated_at: now } : t);
-    set({ teams: updated, historyTeams: updatedHistory });
-
-    const allLocal = getLocalTeams();
-    saveLocalTeams(allLocal.map(t => t.id === id ? { ...t, ...updates, updated_at: now } : t));
-
-    try {
-      const supabase = createClient();
-      const payload: any = { updated_at: now };
-      if (updates.name !== undefined) payload.name = updates.name;
-      if (updates.employee_ids !== undefined) payload.employee_ids = updates.employee_ids;
-      if (updates.task_description !== undefined) payload.task_description = updates.task_description;
-      if (updates.location !== undefined) payload.location = updates.location;
-      if (updates.status !== undefined) payload.status = updates.status;
-      if (updates.notes !== undefined) payload.notes = updates.notes;
-      if (updates.is_hidden !== undefined) payload.is_hidden = updates.is_hidden;
-      if (updates.engineer_name !== undefined) payload.engineer_name = updates.engineer_name;
-      if (updates.supervisor_name !== undefined) payload.supervisor_name = updates.supervisor_name;
-      if (updates.parent_team_id !== undefined) payload.parent_team_id = updates.parent_team_id;
-
-      await supabase.from('daily_teams').update(payload).eq('id', id);
-    } catch (err) {
-      console.warn('Erro ao atualizar equipe no Supabase, mantido local:', err);
-    }
-  },
-
-  deleteTeam: async (id: string) => {
-    const current = get().teams;
-    const currentHistory = get().historyTeams;
-    set({
-      teams: current.filter(t => t.id !== id),
-      historyTeams: currentHistory.filter(t => t.id !== id),
+    const materialized: DailyTeam[] = inheritedTeams.map((t) => {
+      const newId = generateId();
+      idMap[t.id] = newId;
+      return {
+        ...t,
+        id: newId,
+        date: targetDate,
+        status: 'em_andamento' as DailyTeamStatus,
+        created_at: now,
+        updated_at: now,
+      };
     });
 
-    const allLocal = getLocalTeams();
-    saveLocalTeams(allLocal.filter(t => t.id !== id));
+    // Update parent_team_id references to point to newly materialized IDs
+    materialized.forEach((m) => {
+      if (m.parent_team_id && idMap[m.parent_team_id]) {
+        m.parent_team_id = idMap[m.parent_team_id];
+      }
+    });
 
+    set({ teams: materialized, inheritedFromDate: null });
+    const allLocal = getLocalTeams().filter((t) => t.date !== targetDate);
+    saveLocalTeams([...allLocal, ...materialized]);
+
+    // Persist materialized snapshot to Supabase in background
     try {
       const supabase = createClient();
-      await supabase.from('daily_teams').delete().eq('id', id);
+      const rows = materialized.map((m) => ({
+        id: m.id,
+        date: m.date,
+        name: m.name,
+        employee_ids: m.employee_ids,
+        task_description: m.task_description,
+        location: m.location || '',
+        status: m.status,
+        notes: m.notes || '',
+        is_hidden: Boolean(m.is_hidden),
+        engineer_name: m.engineer_name || '',
+        supervisor_name: m.supervisor_name || '',
+        parent_team_id: m.parent_team_id || '',
+      }));
+      if (rows.length > 0) {
+        await supabase.from('daily_teams').insert(rows);
+      }
     } catch (err) {
-      console.warn('Erro ao remover equipe no Supabase:', err);
+      console.warn('Erro ao materializar equipes fixas no Supabase:', err);
     }
-  },
 
-  cloneTeamsFromDate: async (sourceDate: string, targetDate: string) => {
-    const sourceTeams = await get().fetchPreviewTeamsForDate(sourceDate);
-    if (sourceTeams.length === 0) return 0;
-    return await get().cloneSelectedTeams(sourceTeams, targetDate);
-  },
+    return {
+      idMap,
+      newTargetId: targetId ? idMap[targetId] || targetId : undefined,
+    };
+  };
 
-  cloneSelectedTeams: async (sourceTeams: DailyTeam[], targetDate: string) => {
-    let clonedCount = 0;
-    for (const st of sourceTeams) {
-      await get().createTeam({
-        date: targetDate,
-        name: st.name,
-        employee_ids: [...st.employee_ids],
-        task_description: st.task_description,
-        location: st.location || '',
-        status: 'em_andamento',
-        notes: st.notes || '',
-        is_hidden: Boolean(st.is_hidden),
-        engineer_name: st.engineer_name || '',
-        supervisor_name: st.supervisor_name || '',
-        parent_team_id: st.parent_team_id || '',
+  return {
+    teams: [],
+    activeDate: '',
+    inheritedFromDate: null,
+    historyTeams: [],
+    isLoading: false,
+    isLoadingHistory: false,
+    error: null,
+
+    fetchTeamsForDate: async (date: string) => {
+      set({ isLoading: true, error: null, activeDate: date });
+      const localTeams = getLocalTeams();
+      const currentCached = localTeams.filter((t) => t.date === date);
+
+      // Initial local cache hydration if exists for exact date
+      if (currentCached.length > 0) {
+        set({ teams: currentCached, inheritedFromDate: null, isLoading: true });
+      }
+
+      let resolvedForDate: DailyTeam[] = currentCached;
+      let supabaseSucceeded = false;
+
+      try {
+        const supabase = createClient();
+        const { data, error } = await supabase
+          .from('daily_teams')
+          .select('*')
+          .eq('date', date)
+          .order('created_at', { ascending: true });
+
+        if (!error) {
+          supabaseSucceeded = true;
+          resolvedForDate = (data || []).map(mapRowToDailyTeam);
+          const others = localTeams.filter((t) => t.date !== date);
+          saveLocalTeams([...others, ...resolvedForDate]);
+        }
+      } catch (err: any) {
+        console.warn('Erro ao consultar Supabase daily_teams, usando local:', err);
+      }
+
+      // If this date already has its own saved teams, use them directly
+      if (resolvedForDate.length > 0) {
+        set({ teams: resolvedForDate, inheritedFromDate: null, isLoading: false });
+        return resolvedForDate;
+      }
+
+      // Otherwise, automatically inherit the latest fixed teams roster (no daily re-registration needed!)
+      const lastFound = await get().findLastDateWithTeams(date);
+      if (lastFound && lastFound.teams.length > 0) {
+        const inherited = lastFound.teams.map((t) => ({
+          ...t,
+          status: 'em_andamento' as DailyTeamStatus,
+        }));
+        set({
+          teams: inherited,
+          inheritedFromDate: lastFound.date,
+          isLoading: false,
+        });
+        return inherited;
+      }
+
+      // Fallback: if no earlier date has teams (e.g. viewing a date earlier than first created team), check any latest roster
+      if (supabaseSucceeded) {
+        try {
+          const supabase = createClient();
+          const { data: anyLatest } = await supabase
+            .from('daily_teams')
+            .select('date')
+            .order('date', { ascending: false })
+            .limit(1);
+          if (anyLatest && anyLatest.length > 0) {
+            const fallbackDate = anyLatest[0].date;
+            const { data: fallbackTeams } = await supabase
+              .from('daily_teams')
+              .select('*')
+              .eq('date', fallbackDate)
+              .order('created_at', { ascending: true });
+            if (fallbackTeams && fallbackTeams.length > 0) {
+              const formatted = fallbackTeams.map(mapRowToDailyTeam);
+              set({ teams: formatted, inheritedFromDate: fallbackDate, isLoading: false });
+              return formatted;
+            }
+          }
+        } catch {}
+      }
+
+      set({ teams: [], inheritedFromDate: null, isLoading: false });
+      return [];
+    },
+
+    fetchAllHistoryTeams: async () => {
+      set({ isLoadingHistory: true });
+      const localTeams = getLocalTeams();
+
+      try {
+        const supabase = createClient();
+        const { data, error } = await supabase
+          .from('daily_teams')
+          .select('*')
+          .order('date', { ascending: false })
+          .order('created_at', { ascending: true });
+
+        if (!error && data) {
+          const remoteTeams = data.map(mapRowToDailyTeam);
+          const remoteIds = new Set(remoteTeams.map((t) => t.id));
+          const localOnly = localTeams.filter((t) => !remoteIds.has(t.id));
+          const merged = [...remoteTeams, ...localOnly].sort((a, b) => b.date.localeCompare(a.date));
+          saveLocalTeams(merged);
+          set({ historyTeams: merged, isLoadingHistory: false });
+          return merged;
+        }
+      } catch (err) {
+        console.warn('Fallback local para histórico de equipes:', err);
+      }
+
+      const sortedLocal = [...localTeams].sort((a, b) => b.date.localeCompare(a.date));
+      set({ historyTeams: sortedLocal, isLoadingHistory: false });
+      return sortedLocal;
+    },
+
+    fetchPreviewTeamsForDate: async (sourceDate: string) => {
+      try {
+        const supabase = createClient();
+        const { data, error } = await supabase
+          .from('daily_teams')
+          .select('*')
+          .eq('date', sourceDate)
+          .order('created_at', { ascending: true });
+
+        if (!error && data && data.length > 0) {
+          return data.map(mapRowToDailyTeam);
+        }
+      } catch {}
+      const localTeams = getLocalTeams();
+      return localTeams.filter((t) => t.date === sourceDate);
+    },
+
+    findLastDateWithTeams: async (beforeDate: string) => {
+      try {
+        const supabase = createClient();
+        const { data: latestRow, error } = await supabase
+          .from('daily_teams')
+          .select('date')
+          .lt('date', beforeDate)
+          .order('date', { ascending: false })
+          .limit(1);
+
+        if (!error && latestRow && latestRow.length > 0) {
+          const lastDate = latestRow[0].date;
+          const { data: teamsData } = await supabase
+            .from('daily_teams')
+            .select('*')
+            .eq('date', lastDate)
+            .order('created_at', { ascending: true });
+
+          if (teamsData && teamsData.length > 0) {
+            return {
+              date: lastDate,
+              teams: teamsData.map(mapRowToDailyTeam),
+            };
+          }
+        }
+      } catch {}
+
+      const localTeams = getLocalTeams().filter((t) => t.date < beforeDate);
+      if (localTeams.length === 0) return null;
+
+      const dates = Array.from(new Set(localTeams.map((t) => t.date))).sort().reverse();
+      const lastDate = dates[0];
+      return {
+        date: lastDate,
+        teams: localTeams.filter((t) => t.date === lastDate),
+      };
+    },
+
+    createTeam: async (teamData) => {
+      // If we are currently showing inherited fixed teams for activeDate, materialize them first
+      if (get().inheritedFromDate && get().activeDate === teamData.date) {
+        await materializeInheritedTeamsIfNeeded();
+      }
+
+      const tempId = generateId();
+      const now = new Date().toISOString();
+      const newTeam: DailyTeam = {
+        ...teamData,
+        id: tempId,
+        is_hidden: Boolean(teamData.is_hidden),
+        engineer_name: teamData.engineer_name || '',
+        supervisor_name: teamData.supervisor_name || '',
+        parent_team_id: teamData.parent_team_id || '',
+        created_at: now,
+        updated_at: now,
+      };
+
+      const current = get().teams;
+      const updated = [...current, newTeam];
+      set({ teams: updated, inheritedFromDate: null });
+
+      const allLocal = getLocalTeams();
+      saveLocalTeams([...allLocal.filter((t) => t.id !== newTeam.id), newTeam]);
+
+      try {
+        const supabase = createClient();
+        const { data, error } = await supabase
+          .from('daily_teams')
+          .insert([
+            {
+              id: tempId,
+              date: teamData.date,
+              name: teamData.name,
+              employee_ids: teamData.employee_ids,
+              task_description: teamData.task_description,
+              location: teamData.location || '',
+              status: teamData.status || 'em_andamento',
+              notes: teamData.notes || '',
+              is_hidden: Boolean(teamData.is_hidden),
+              engineer_name: teamData.engineer_name || '',
+              supervisor_name: teamData.supervisor_name || '',
+              parent_team_id: teamData.parent_team_id || '',
+            },
+          ])
+          .select()
+          .single();
+
+        if (!error && data) {
+          const syncedTeam = mapRowToDailyTeam(data);
+          const syncedList = get().teams.map((t) => (t.id === tempId ? syncedTeam : t));
+          set({ teams: syncedList });
+          const currentAll = getLocalTeams().map((t) => (t.id === tempId ? syncedTeam : t));
+          saveLocalTeams(currentAll);
+          return syncedTeam;
+        }
+      } catch (err) {
+        console.warn('Erro ao salvar equipe no Supabase, mantido em cache local:', err);
+      }
+
+      return newTeam;
+    },
+
+    updateTeam: async (id: string, updates: Partial<DailyTeam>) => {
+      let targetId = id;
+      if (get().inheritedFromDate) {
+        const res = await materializeInheritedTeamsIfNeeded(id);
+        if (res.newTargetId) targetId = res.newTargetId;
+      }
+
+      const current = get().teams;
+      const now = new Date().toISOString();
+      const updated = current.map((t) => (t.id === targetId ? { ...t, ...updates, updated_at: now } : t));
+      const updatedHistory = get().historyTeams.map((t) =>
+        t.id === targetId ? { ...t, ...updates, updated_at: now } : t
+      );
+      set({ teams: updated, historyTeams: updatedHistory });
+
+      const allLocal = getLocalTeams();
+      saveLocalTeams(allLocal.map((t) => (t.id === targetId ? { ...t, ...updates, updated_at: now } : t)));
+
+      try {
+        const supabase = createClient();
+        const payload: any = { updated_at: now };
+        if (updates.name !== undefined) payload.name = updates.name;
+        if (updates.employee_ids !== undefined) payload.employee_ids = updates.employee_ids;
+        if (updates.task_description !== undefined) payload.task_description = updates.task_description;
+        if (updates.location !== undefined) payload.location = updates.location;
+        if (updates.status !== undefined) payload.status = updates.status;
+        if (updates.notes !== undefined) payload.notes = updates.notes;
+        if (updates.is_hidden !== undefined) payload.is_hidden = updates.is_hidden;
+        if (updates.engineer_name !== undefined) payload.engineer_name = updates.engineer_name;
+        if (updates.supervisor_name !== undefined) payload.supervisor_name = updates.supervisor_name;
+        if (updates.parent_team_id !== undefined) payload.parent_team_id = updates.parent_team_id;
+
+        await supabase.from('daily_teams').update(payload).eq('id', targetId);
+      } catch (err) {
+        console.warn('Erro ao atualizar equipe no Supabase, mantido local:', err);
+      }
+    },
+
+    deleteTeam: async (id: string) => {
+      let targetId = id;
+      if (get().inheritedFromDate) {
+        const res = await materializeInheritedTeamsIfNeeded(id);
+        if (res.newTargetId) targetId = res.newTargetId;
+      }
+
+      const current = get().teams;
+      const currentHistory = get().historyTeams;
+      set({
+        teams: current.filter((t) => t.id !== targetId),
+        historyTeams: currentHistory.filter((t) => t.id !== targetId),
       });
-      clonedCount++;
-    }
-    return clonedCount;
-  },
 
-  toggleTeamStatus: async (id: string) => {
-    const team = get().teams.find(t => t.id === id);
-    if (!team) return;
+      const allLocal = getLocalTeams();
+      saveLocalTeams(allLocal.filter((t) => t.id !== targetId));
 
-    let nextStatus: DailyTeamStatus = 'em_andamento';
-    if (team.status === 'em_andamento') nextStatus = 'concluida';
-    else if (team.status === 'concluida') nextStatus = 'pendente';
-    else if (team.status === 'pendente') nextStatus = 'em_andamento';
+      try {
+        const supabase = createClient();
+        await supabase.from('daily_teams').delete().eq('id', targetId);
+      } catch (err) {
+        console.warn('Erro ao remover equipe no Supabase:', err);
+      }
+    },
 
-    await get().updateTeam(id, { status: nextStatus });
-  },
+    cloneTeamsFromDate: async (sourceDate: string, targetDate: string) => {
+      const sourceTeams = await get().fetchPreviewTeamsForDate(sourceDate);
+      if (sourceTeams.length === 0) return 0;
+      return await get().cloneSelectedTeams(sourceTeams, targetDate);
+    },
 
-  toggleTeamHidden: async (id: string) => {
-    const team = get().teams.find(t => t.id === id);
-    if (!team) return;
-    await get().updateTeam(id, { is_hidden: !team.is_hidden });
-  },
-}));
+    cloneSelectedTeams: async (sourceTeams: DailyTeam[], targetDate: string) => {
+      // Clear inherited flag first so cloning writes explicitly to targetDate
+      if (get().inheritedFromDate && get().activeDate === targetDate) {
+        set({ teams: [], inheritedFromDate: null });
+      }
+      let clonedCount = 0;
+      for (const st of sourceTeams) {
+        await get().createTeam({
+          date: targetDate,
+          name: st.name,
+          employee_ids: [...st.employee_ids],
+          task_description: st.task_description,
+          location: st.location || '',
+          status: 'em_andamento',
+          notes: st.notes || '',
+          is_hidden: Boolean(st.is_hidden),
+          engineer_name: st.engineer_name || '',
+          supervisor_name: st.supervisor_name || '',
+          parent_team_id: st.parent_team_id || '',
+        });
+        clonedCount++;
+      }
+      return clonedCount;
+    },
+
+    toggleTeamStatus: async (id: string) => {
+      const team = get().teams.find((t) => t.id === id);
+      if (!team) return;
+
+      let nextStatus: DailyTeamStatus = 'em_andamento';
+      if (team.status === 'em_andamento') nextStatus = 'concluida';
+      else if (team.status === 'concluida') nextStatus = 'pendente';
+      else if (team.status === 'pendente') nextStatus = 'em_andamento';
+
+      await get().updateTeam(id, { status: nextStatus });
+    },
+
+    toggleTeamHidden: async (id: string) => {
+      const team = get().teams.find((t) => t.id === id);
+      if (!team) return;
+      await get().updateTeam(id, { is_hidden: !team.is_hidden });
+    },
+  };
+});

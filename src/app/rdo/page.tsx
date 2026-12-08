@@ -1,0 +1,1101 @@
+"use client";
+
+import { useState, useEffect, useMemo } from "react";
+import Link from "next/link";
+import { useStore } from "@/store/useStore";
+import { useDailyTeams, DailyTeam } from "@/store/useDailyTeams";
+import {
+  RdoTempPhoto,
+  compressPhotoFile,
+  saveRdoTempPhoto,
+  getRdoTempPhotosForDate,
+  updateRdoTempPhotoCaption,
+  deleteRdoTempPhoto,
+  clearRdoTempPhotosForDate,
+} from "@/lib/rdoPhotoStore";
+import {
+  generateAndDownloadRdoPdf,
+  WeatherOption,
+  RdoTeamSection,
+} from "@/lib/rdoPdfGenerator";
+import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Badge } from "@/components/ui/badge";
+import {
+  Camera,
+  ImagePlus,
+  FileDown,
+  Trash2,
+  Sun,
+  Cloud,
+  CloudRain,
+  CheckCircle2,
+  Clock,
+  MapPin,
+  Users,
+  GitFork,
+  Search,
+  Eye,
+  EyeOff,
+  X,
+  HardHat,
+  Sparkles,
+  Loader2,
+  Building2,
+  MessageSquare,
+} from "lucide-react";
+
+const QUICK_CAPTIONS = [
+  "Em execução",
+  "Concluído",
+  "Antes do serviço",
+  "Aguardando material",
+  "Frente liberada",
+];
+
+const STATUS_LABELS: Record<string, string> = {
+  pendente: "Pendente",
+  em_andamento: "Em Andamento",
+  concluida: "Concluída",
+};
+
+const getLocalDateString = (offsetDays = 0): string => {
+  const d = new Date();
+  d.setDate(d.getDate() + offsetDays);
+  d.setMinutes(d.getMinutes() - d.getTimezoneOffset());
+  return d.toISOString().split("T")[0];
+};
+
+const formatDateBr = (iso: string): string => {
+  if (!iso) return "";
+  const [y, m, d] = iso.split("-");
+  return `${d}/${m}/${y}`;
+};
+
+const formatWeekdayBr = (iso: string): string => {
+  if (!iso) return "";
+  const [y, m, d] = iso.split("-").map(Number);
+  const dt = new Date(y, m - 1, d);
+  return dt.toLocaleDateString("pt-BR", { weekday: "long" });
+};
+
+const formatBytes = (bytes: number): string => {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1).replace(".", ",")} MB`;
+};
+
+const getNowTimeHHMM = (): string => {
+  const now = new Date();
+  return `${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`;
+};
+
+const GENERAL_KEY = "__geral_obra__";
+
+export default function RdoPage() {
+  const { employees, attendance } = useStore();
+  const { teams, isLoading, inheritedFromDate, fetchTeamsForDate, updateTeam } = useDailyTeams();
+
+  const [date, setDate] = useState<string>(() => getLocalDateString(0));
+  const [photos, setPhotos] = useState<RdoTempPhoto[]>([]);
+  const [isProcessingPhotoFor, setIsProcessingPhotoFor] = useState<string | null>(null);
+  const [isGeneratingPdf, setIsGeneratingPdf] = useState(false);
+
+  // RDO header fields (lightweight localStorage persistence for same-day continuity)
+  const [weatherMorning, setWeatherMorning] = useState<WeatherOption>("sol");
+  const [weatherAfternoon, setWeatherAfternoon] = useState<WeatherOption>("sol");
+  const [reporterName, setReporterName] = useState<string>(() => {
+    if (typeof window !== "undefined") {
+      return localStorage.getItem("ponto_rdo_reporter_name") || "";
+    }
+    return "";
+  });
+  const [worksiteName, setWorksiteName] = useState<string>(() => {
+    if (typeof window !== "undefined") {
+      return localStorage.getItem("ponto_rdo_worksite_name") || "Buddy & Genecy Construtora LTDA";
+    }
+    return "Buddy & Genecy Construtora LTDA";
+  });
+  const [generalNotes, setGeneralNotes] = useState("");
+  const [taskOverrides, setTaskOverrides] = useState<Record<string, string>>({});
+
+  // UI Filters & Options
+  const [searchTerm, setSearchTerm] = useState("");
+  const [filterMode, setFilterMode] = useState<"todas" | "pendentes" | "fotografadas">("todas");
+  const [showHiddenTeams, setShowHiddenTeams] = useState(false);
+  const [includeTeamsWithoutPhotos, setIncludeTeamsWithoutPhotos] = useState(true);
+  const [autoClearAfterDownload, setAutoClearAfterDownload] = useState(true);
+  const [zoomedPhoto, setZoomedPhoto] = useState<RdoTempPhoto | null>(null);
+  const [successBanner, setSuccessBanner] = useState<string | null>(null);
+
+  // Load fixed/daily teams and temporary IndexedDB photos for selected date
+  useEffect(() => {
+    fetchTeamsForDate(date);
+    getRdoTempPhotosForDate(date).then((loaded) => setPhotos(loaded));
+
+    if (typeof window !== "undefined") {
+      try {
+        const metaRaw = localStorage.getItem(`ponto_rdo_meta_${date}`);
+        if (metaRaw) {
+          const parsed = JSON.parse(metaRaw);
+          setWeatherMorning(parsed.weatherMorning || "sol");
+          setWeatherAfternoon(parsed.weatherAfternoon || "sol");
+          setGeneralNotes(parsed.generalNotes || "");
+          setTaskOverrides(parsed.taskOverrides || {});
+        } else {
+          setWeatherMorning("sol");
+          setWeatherAfternoon("sol");
+          setGeneralNotes("");
+          setTaskOverrides({});
+        }
+      } catch {}
+    }
+  }, [date, fetchTeamsForDate]);
+
+  // Persist lightweight RDO metadata locally per day
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    try {
+      localStorage.setItem(
+        `ponto_rdo_meta_${date}`,
+        JSON.stringify({ weatherMorning, weatherAfternoon, generalNotes, taskOverrides })
+      );
+    } catch {}
+  }, [date, weatherMorning, weatherAfternoon, generalNotes, taskOverrides]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    try {
+      localStorage.setItem("ponto_rdo_reporter_name", reporterName);
+      localStorage.setItem("ponto_rdo_worksite_name", worksiteName);
+    } catch {}
+  }, [reporterName, worksiteName]);
+
+  // Automatic Manpower summary from Controle de Diárias for selected date
+  const manpower = useMemo(() => {
+    const activeEmps = employees.filter((e) => {
+      if (e.status === "inativo") return false;
+      if (e.admission_date && e.admission_date.slice(0, 10) > date) return false;
+      return true;
+    });
+
+    const dayAtt = attendance[date] || {};
+    let present = 0;
+    let halfPresence = 0;
+    let absent = 0;
+    let justified = 0;
+    let suspended = 0;
+
+    activeEmps.forEach((emp) => {
+      const rec = dayAtt[emp.id];
+      const st = typeof rec === "string" ? rec : rec?.status;
+      if (st === "presence") present++;
+      else if (st === "half_presence") halfPresence++;
+      else if (st === "absence") absent++;
+      else if (st === "justified_absence") justified++;
+      else if (st === "suspension") suspended++;
+    });
+
+    return {
+      totalActive: activeEmps.length,
+      present,
+      halfPresence,
+      absent,
+      justified,
+      suspended,
+    };
+  }, [employees, attendance, date]);
+
+  // Group photos by teamKey (we key by normalized team name + fallback ID so photos remain attached even if a fixed team gets materialized!)
+  const getTeamPhotoKey = (team: DailyTeam) => `team_${team.name.trim().toLowerCase()}`;
+
+  const photosByKey = useMemo(() => {
+    const map: Record<string, RdoTempPhoto[]> = {};
+    photos.forEach((p) => {
+      if (!map[p.teamKey]) map[p.teamKey] = [];
+      map[p.teamKey].push(p);
+    });
+    return map;
+  }, [photos]);
+
+  const visibleTeams = useMemo(() => {
+    return teams.filter((t) => (showHiddenTeams ? true : !t.is_hidden));
+  }, [teams, showHiddenTeams]);
+
+  const hiddenCount = useMemo(() => teams.filter((t) => t.is_hidden).length, [teams]);
+
+  const photographedTeamsCount = useMemo(() => {
+    return visibleTeams.filter((t) => (photosByKey[getTeamPhotoKey(t)]?.length || 0) > 0).length;
+  }, [visibleTeams, photosByKey]);
+
+  const totalPhotosCount = photos.length;
+  const totalBytes = useMemo(() => photos.reduce((acc, p) => acc + (p.sizeBytes || 0), 0), [photos]);
+
+  const filteredTeams = useMemo(() => {
+    return visibleTeams.filter((team) => {
+      const count = photosByKey[getTeamPhotoKey(team)]?.length || 0;
+      if (filterMode === "pendentes" && count > 0) return false;
+      if (filterMode === "fotografadas" && count === 0) return false;
+
+      if (!searchTerm.trim()) return true;
+      const q = searchTerm.toLowerCase();
+      if (team.name.toLowerCase().includes(q)) return true;
+      if ((taskOverrides[team.id] ?? team.task_description).toLowerCase().includes(q)) return true;
+      if (team.location?.toLowerCase().includes(q)) return true;
+      if (team.supervisor_name?.toLowerCase().includes(q)) return true;
+
+      return team.employee_ids.some((id) => {
+        const emp = employees.find((e) => e.id === id);
+        return emp?.name.toLowerCase().includes(q) || emp?.nickname?.toLowerCase().includes(q);
+      });
+    });
+  }, [visibleTeams, photosByKey, filterMode, searchTerm, taskOverrides, employees]);
+
+  const progressPct =
+    visibleTeams.length > 0 ? Math.round((photographedTeamsCount / visibleTeams.length) * 100) : 0;
+
+  // Handle taking / uploading 1 or multiple photos for a team or general area
+  const handleAddPhotos = async (teamKey: string, fileList: FileList | null) => {
+    if (!fileList || fileList.length === 0) return;
+    setIsProcessingPhotoFor(teamKey);
+    const newPhotos: RdoTempPhoto[] = [];
+
+    try {
+      const files = Array.from(fileList);
+      for (const file of files) {
+        if (!file.type.startsWith("image/")) continue;
+        const compressed = await compressPhotoFile(file, 1280, 0.76);
+        const photoObj: RdoTempPhoto = {
+          id:
+            typeof crypto !== "undefined" && crypto.randomUUID
+              ? crypto.randomUUID()
+              : `ph_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+          date,
+          teamKey,
+          dataUrl: compressed.dataUrl,
+          width: compressed.width,
+          height: compressed.height,
+          sizeBytes: compressed.sizeBytes,
+          capturedAt: getNowTimeHHMM(),
+          caption: "",
+          createdAt: Date.now() + newPhotos.length,
+        };
+        await saveRdoTempPhoto(photoObj);
+        newPhotos.push(photoObj);
+      }
+
+      if (newPhotos.length > 0) {
+        setPhotos((prev) => [...prev, ...newPhotos]);
+      }
+    } catch (err) {
+      console.error("Erro ao processar foto:", err);
+      alert("Não foi possível processar uma das fotos selecionadas. Tente novamente.");
+    } finally {
+      setIsProcessingPhotoFor(null);
+    }
+  };
+
+  const handleUpdateCaption = async (photoId: string, caption: string) => {
+    setPhotos((prev) => prev.map((p) => (p.id === photoId ? { ...p, caption } : p)));
+    await updateRdoTempPhotoCaption(photoId, caption);
+  };
+
+  const handleDeletePhoto = async (photoId: string) => {
+    setPhotos((prev) => prev.filter((p) => p.id !== photoId));
+    if (zoomedPhoto?.id === photoId) setZoomedPhoto(null);
+    await deleteRdoTempPhoto(photoId);
+  };
+
+  const handleClearAllPhotos = async () => {
+    if (photos.length === 0) return;
+    if (!confirm(`Deseja apagar todas as ${photos.length} foto(s) temporária(s) de ${formatDateBr(date)}?`)) {
+      return;
+    }
+    await clearRdoTempPhotosForDate(date);
+    setPhotos([]);
+    setSuccessBanner("Todas as fotos temporárias do aparelho foram removidas.");
+    setTimeout(() => setSuccessBanner(null), 4000);
+  };
+
+  // Optional: Save edited task directly to the team so it stays updated
+  const handleSaveTaskOverrideToTeam = async (team: DailyTeam, newTask: string) => {
+    if (newTask.trim() !== (team.task_description || "").trim()) {
+      await updateTeam(team.id, { task_description: newTask.trim() });
+    }
+  };
+
+  // Main Action: BAIXAR RELATÓRIO DE HOJE (PDF) & Auto-Clear Temporary Photos
+  const handleDownloadRdoPdf = async () => {
+    const sections: RdoTeamSection[] = [];
+
+    visibleTeams.forEach((team) => {
+      const tPhotos = photosByKey[getTeamPhotoKey(team)] || [];
+      if (!includeTeamsWithoutPhotos && tPhotos.length === 0) return;
+
+      const membersText = team.employee_ids
+        .map((id) => {
+          const emp = employees.find((e) => e.id === id);
+          return emp ? `${emp.nickname || emp.name} (${emp.role})` : null;
+        })
+        .filter(Boolean)
+        .join(", ");
+
+      const commandParts: string[] = [];
+      if (team.engineer_name) commandParts.push(team.engineer_name);
+      if (team.supervisor_name) commandParts.push(team.supervisor_name);
+
+      sections.push({
+        id: team.id,
+        name: team.name,
+        membersText,
+        commandText: commandParts.join(" -> "),
+        location: team.location || "",
+        taskDescription: taskOverrides[team.id] ?? team.task_description ?? "",
+        statusLabel: STATUS_LABELS[team.status] || "Em Andamento",
+        photos: tPhotos,
+      });
+    });
+
+    const generalPhotos = photosByKey[GENERAL_KEY] || [];
+    if (generalPhotos.length > 0) {
+      sections.push({
+        id: GENERAL_KEY,
+        name: "Registros Gerais da Obra / Áreas Comuns",
+        membersText: "",
+        commandText: "",
+        location: worksiteName || "Canteiro Geral",
+        taskDescription: "Acompanhamento geral da obra, entregas e vistorias",
+        statusLabel: "Registro Geral",
+        photos: generalPhotos,
+      });
+    }
+
+    if (sections.length === 0 && totalPhotosCount === 0) {
+      alert("Nenhuma equipe ou foto disponível para gerar o relatório de hoje.");
+      return;
+    }
+
+    setIsGeneratingPdf(true);
+    try {
+      const fileName = await generateAndDownloadRdoPdf({
+        date,
+        dateFormatted: formatDateBr(date),
+        weekdayFormatted: formatWeekdayBr(date),
+        weatherMorning,
+        weatherAfternoon,
+        reporterName,
+        worksiteName,
+        generalNotes,
+        manpower,
+        sections,
+      });
+
+      if (autoClearAfterDownload && photos.length > 0) {
+        await clearRdoTempPhotosForDate(date);
+        setPhotos([]);
+        setSuccessBanner(
+          `PDF "${fileName}" baixado com sucesso! As ${totalPhotosCount} foto(s) temporárias foram apagadas automaticamente do aparelho.`
+        );
+      } else {
+        setSuccessBanner(`PDF "${fileName}" baixado com sucesso!`);
+      }
+      setTimeout(() => setSuccessBanner(null), 7000);
+    } catch (err) {
+      console.error("Erro ao gerar PDF do RDO:", err);
+      alert("Ocorreu um erro ao montar o PDF. Tente novamente.");
+    } finally {
+      setIsGeneratingPdf(false);
+    }
+  };
+
+  const generalPhotos = photosByKey[GENERAL_KEY] || [];
+
+  return (
+    <div className="p-4 md:p-8 pb-36 md:pb-28 space-y-5 max-w-6xl mx-auto">
+      {/* ── Cabeçalho Principal ───────────────────────────────────────────── */}
+      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+        <div>
+          <h1 className="text-2xl md:text-3xl font-bold tracking-tight text-primary flex items-center gap-2.5">
+            <Camera className="h-7 w-7" />
+            Diário de Obra (RDO Fotográfico)
+          </h1>
+          <p className="text-xs md:text-sm text-muted-foreground mt-1 capitalize">
+            {formatDateBr(date)} — {formatWeekdayBr(date)} • Fotos ficam só no aparelho até baixar o PDF
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => setDate(getLocalDateString(0))}
+            className="text-xs font-semibold h-9"
+          >
+            Hoje
+          </Button>
+          <Input
+            type="date"
+            value={date}
+            onChange={(e) => setDate(e.target.value)}
+            className="w-auto h-9 text-xs font-medium cursor-pointer"
+          />
+          {totalPhotosCount > 0 && (
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={handleClearAllPhotos}
+              className="h-9 text-xs text-destructive border-destructive/30 hover:bg-destructive/10 gap-1.5"
+              title="Apagar todas as fotos temporárias tiradas hoje"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              Limpar ({totalPhotosCount})
+            </Button>
+          )}
+        </div>
+      </div>
+
+      {/* Banner de Sucesso pós-download */}
+      {successBanner && (
+        <div className="bg-emerald-50 dark:bg-emerald-950/40 text-emerald-900 dark:text-emerald-200 border border-emerald-300 dark:border-emerald-800 px-4 py-3 rounded-xl text-xs md:text-sm font-semibold flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <CheckCircle2 className="h-5 w-5 text-emerald-600 shrink-0" />
+            <span>{successBanner}</span>
+          </div>
+          <button onClick={() => setSuccessBanner(null)} className="font-bold opacity-70 hover:opacity-100">
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+      )}
+
+      {/* Aviso discreto sobre Equipes Fixas carregadas automaticamente */}
+      {inheritedFromDate && visibleTeams.length > 0 && (
+        <div className="bg-blue-50/80 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-900 px-3.5 py-2 rounded-lg text-xs text-blue-900 dark:text-blue-200 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Sparkles className="h-4 w-4 text-blue-600 shrink-0" />
+            <span>
+              <strong>Equipes fixas carregadas automaticamente</strong> (base de {formatDateBr(inheritedFromDate)}) — não precisa recadastrar todo dia!
+            </span>
+          </div>
+          <Link href="/equipes" className="text-[11px] font-bold underline shrink-0">
+            Gerenciar Equipes
+          </Link>
+        </div>
+      )}
+
+      {/* ── Barra de Progresso da Ronda + Dados do RDO (Clima & Efetivo) ──── */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+        {/* Progresso da Ronda Fotográfica */}
+        <Card className="lg:col-span-5 shadow-xs border-primary/20">
+          <CardContent className="p-4 space-y-3">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-bold uppercase tracking-wider text-muted-foreground">
+                Progresso da Ronda
+              </span>
+              <Badge className="bg-primary text-primary-foreground text-xs font-bold">
+                {photographedTeamsCount} / {visibleTeams.length} equipes
+              </Badge>
+            </div>
+
+            <div className="h-3 w-full rounded-full bg-muted overflow-hidden">
+              <div
+                className={`h-full rounded-full transition-all duration-300 ${
+                  progressPct === 100 ? "bg-emerald-500" : "bg-primary"
+                }`}
+                style={{ width: `${progressPct}%` }}
+              />
+            </div>
+
+            <div className="flex items-center justify-between text-xs text-muted-foreground">
+              <span>
+                <strong className="text-foreground">{totalPhotosCount}</strong> foto(s) pronta(s) para o PDF
+              </span>
+              <span className="text-[11px]">
+                {totalBytes > 0 ? `~${formatBytes(totalBytes)} local` : "Offline seguro"}
+              </span>
+            </div>
+
+            {/* Efetivo automático do Ponto */}
+            <div className="pt-2 border-t grid grid-cols-4 gap-1.5 text-center">
+              <div className="rounded-md bg-emerald-50 dark:bg-emerald-950/30 p-1.5 border border-emerald-200/70">
+                <div className="text-sm font-extrabold text-emerald-700 dark:text-emerald-400">
+                  {manpower.present}
+                </div>
+                <div className="text-[9px] text-muted-foreground font-semibold">Presentes</div>
+              </div>
+              <div className="rounded-md bg-orange-50 dark:bg-orange-950/30 p-1.5 border border-orange-200/70">
+                <div className="text-sm font-extrabold text-orange-600">{manpower.halfPresence}</div>
+                <div className="text-[9px] text-muted-foreground font-semibold">Meia Pres.</div>
+              </div>
+              <div className="rounded-md bg-red-50 dark:bg-red-950/30 p-1.5 border border-red-200/70">
+                <div className="text-sm font-extrabold text-red-600">{manpower.absent}</div>
+                <div className="text-[9px] text-muted-foreground font-semibold">Faltas</div>
+              </div>
+              <div className="rounded-md bg-amber-50 dark:bg-amber-950/30 p-1.5 border border-amber-200/70">
+                <div className="text-sm font-extrabold text-amber-600">{manpower.justified}</div>
+                <div className="text-[9px] text-muted-foreground font-semibold">Justif.</div>
+              </div>
+            </div>
+          </CardContent>
+        </Card>
+
+        {/* Cabeçalho do Relatório: Clima + Obra + Responsável */}
+        <Card className="lg:col-span-7 shadow-xs">
+          <CardContent className="p-4 space-y-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              {/* Clima Manhã */}
+              <div className="space-y-1.5">
+                <Label className="text-[11px] font-semibold text-muted-foreground">
+                  Clima — Manhã
+                </Label>
+                <div className="grid grid-cols-3 gap-1.5">
+                  {(
+                    [
+                      { key: "sol", label: "Sol", Icon: Sun, active: "bg-amber-500 text-white border-amber-600" },
+                      { key: "nublado", label: "Nublado", Icon: Cloud, active: "bg-slate-600 text-white border-slate-700" },
+                      { key: "chuva", label: "Chuva", Icon: CloudRain, active: "bg-blue-600 text-white border-blue-700" },
+                    ] as const
+                  ).map(({ key, label, Icon, active }) => (
+                    <button
+                      key={key}
+                      type="button"
+                      onClick={() => setWeatherMorning(key)}
+                      className={`flex items-center justify-center gap-1 py-1.5 rounded-lg border text-xs font-semibold transition-all cursor-pointer ${
+                        weatherMorning === key
+                          ? active
+                          : "bg-background text-muted-foreground hover:bg-muted/60"
+                      }`}
+                    >
+                      <Icon className="h-3.5 w-3.5" />
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Clima Tarde */}
+              <div className="space-y-1.5">
+                <Label className="text-[11px] font-semibold text-muted-foreground">
+                  Clima — Tarde
+                </Label>
+                <div className="grid grid-cols-3 gap-1.5">
+                  {(
+                    [
+                      { key: "sol", label: "Sol", Icon: Sun, active: "bg-amber-500 text-white border-amber-600" },
+                      { key: "nublado", label: "Nublado", Icon: Cloud, active: "bg-slate-600 text-white border-slate-700" },
+                      { key: "chuva", label: "Chuva", Icon: CloudRain, active: "bg-blue-600 text-white border-blue-700" },
+                    ] as const
+                  ).map(({ key, label, Icon, active }) => (
+                    <button
+                      key={key}
+                      type="button"
+                      onClick={() => setWeatherAfternoon(key)}
+                      className={`flex items-center justify-center gap-1 py-1.5 rounded-lg border text-xs font-semibold transition-all cursor-pointer ${
+                        weatherAfternoon === key
+                          ? active
+                          : "bg-background text-muted-foreground hover:bg-muted/60"
+                      }`}
+                    >
+                      <Icon className="h-3.5 w-3.5" />
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+              <div className="space-y-1">
+                <Label htmlFor="worksiteName" className="text-[11px] font-semibold text-muted-foreground">
+                  Obra / Empresa no Cabeçalho do PDF
+                </Label>
+                <Input
+                  id="worksiteName"
+                  value={worksiteName}
+                  onChange={(e) => setWorksiteName(e.target.value)}
+                  placeholder="Buddy & Genecy Construtora LTDA"
+                  className="h-8 text-xs"
+                />
+              </div>
+              <div className="space-y-1">
+                <Label htmlFor="reporterName" className="text-[11px] font-semibold text-muted-foreground">
+                  Apontador / Responsável pela Ronda
+                </Label>
+                <Input
+                  id="reporterName"
+                  value={reporterName}
+                  onChange={(e) => setReporterName(e.target.value)}
+                  placeholder="Seu nome (sai na assinatura do PDF)"
+                  className="h-8 text-xs"
+                />
+              </div>
+            </div>
+          </CardContent>
+        </Card>
+      </div>
+
+      {/* ── Barra de Filtros da Ronda ─────────────────────────────────────── */}
+      <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2.5">
+        <div className="relative flex-1">
+          <Search className="absolute left-3 top-2.5 h-4 w-4 text-muted-foreground" />
+          <Input
+            placeholder="Buscar equipe, funcionário, encarregado ou local..."
+            value={searchTerm}
+            onChange={(e) => setSearchTerm(e.target.value)}
+            className="pl-9 h-9 text-xs"
+          />
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1.5">
+          <div className="flex rounded-lg border bg-muted/40 p-0.5 text-xs">
+            {(
+              [
+                { key: "todas", label: `Todas (${visibleTeams.length})` },
+                {
+                  key: "pendentes",
+                  label: `Faltam (${visibleTeams.length - photographedTeamsCount})`,
+                },
+                { key: "fotografadas", label: `Com Foto (${photographedTeamsCount})` },
+              ] as const
+            ).map((tab) => (
+              <button
+                key={tab.key}
+                type="button"
+                onClick={() => setFilterMode(tab.key)}
+                className={`px-2.5 py-1 rounded-md font-semibold transition-all cursor-pointer ${
+                  filterMode === tab.key
+                    ? "bg-background text-foreground shadow-xs"
+                    : "text-muted-foreground hover:text-foreground"
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
+
+          {hiddenCount > 0 && (
+            <Button
+              variant={showHiddenTeams ? "default" : "outline"}
+              size="sm"
+              onClick={() => setShowHiddenTeams(!showHiddenTeams)}
+              className="h-8 text-xs gap-1"
+            >
+              {showHiddenTeams ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
+              Ocultas ({hiddenCount})
+            </Button>
+          )}
+        </div>
+      </div>
+
+      {/* ── Lista de Equipes Fixas para Fotografar ────────────────────────── */}
+      {isLoading && visibleTeams.length === 0 ? (
+        <Card className="p-10 text-center text-sm text-muted-foreground">
+          Carregando equipes fixas da obra...
+        </Card>
+      ) : visibleTeams.length === 0 ? (
+        <Card className="border-dashed p-8 text-center space-y-3">
+          <HardHat className="h-10 w-10 text-muted-foreground mx-auto" />
+          <h3 className="font-bold text-base">Nenhuma equipe cadastrada ainda</h3>
+          <p className="text-xs text-muted-foreground max-w-md mx-auto">
+            Cadastre suas equipes fixas uma única vez no módulo <strong>Equipes &amp; Tarefas</strong>. Depois disso, elas aparecerão automaticamente aqui todos os dias para você sair fotografando!
+          </p>
+          <Link
+            href="/equipes"
+            className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-primary text-primary-foreground text-xs font-semibold hover:bg-primary/90"
+          >
+            <Users className="h-4 w-4" />
+            Ir para Equipes &amp; Tarefas
+          </Link>
+        </Card>
+      ) : (
+        <div className="space-y-4">
+          {filteredTeams.map((team) => {
+            const photoKey = getTeamPhotoKey(team);
+            const teamPhotos = photosByKey[photoKey] || [];
+            const hasPhotos = teamPhotos.length > 0;
+            const isBusy = isProcessingPhotoFor === photoKey;
+            const currentTaskVal = taskOverrides[team.id] ?? team.task_description ?? "";
+
+            const memberNames = team.employee_ids
+              .map((id) => {
+                const emp = employees.find((e) => e.id === id);
+                return emp ? emp.nickname || emp.name : null;
+              })
+              .filter(Boolean);
+
+            return (
+              <Card
+                key={team.id}
+                className={`shadow-xs border-l-4 transition-all ${
+                  hasPhotos
+                    ? "border-l-emerald-500 border-emerald-200/80 dark:border-emerald-900/60"
+                    : "border-l-amber-400"
+                }`}
+              >
+                <CardHeader className="p-4 pb-3 space-y-2.5">
+                  <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2">
+                    <div className="space-y-1 min-w-0 flex-1">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <CardTitle className="text-base font-bold text-foreground">
+                          {team.name}
+                        </CardTitle>
+                        {hasPhotos ? (
+                          <Badge className="bg-emerald-600 text-white text-[10px] py-0 px-2 gap-1">
+                            <CheckCircle2 className="h-3 w-3" />
+                            {teamPhotos.length} foto{teamPhotos.length !== 1 ? "s" : ""}
+                          </Badge>
+                        ) : (
+                          <Badge
+                            variant="outline"
+                            className="bg-amber-50 text-amber-800 border-amber-300 text-[10px] py-0 px-2 gap-1"
+                          >
+                            <Clock className="h-3 w-3" />
+                            Falta fotografar
+                          </Badge>
+                        )}
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
+                        {memberNames.length > 0 && (
+                          <span className="flex items-center gap-1">
+                            <Users className="h-3.5 w-3.5 text-primary shrink-0" />
+                            {memberNames.join(" • ")}
+                          </span>
+                        )}
+                        {team.location && (
+                          <span className="flex items-center gap-1 font-medium text-foreground">
+                            <MapPin className="h-3.5 w-3.5 text-primary shrink-0" />
+                            {team.location}
+                          </span>
+                        )}
+                        {(team.engineer_name || team.supervisor_name) && (
+                          <span className="flex items-center gap-1">
+                            <GitFork className="h-3.5 w-3.5 text-primary shrink-0" />
+                            {team.engineer_name || "—"} ➔{" "}
+                            <strong className="text-foreground">{team.supervisor_name || "—"}</strong>
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Botões Grandes Mobile-First: Tirar Foto (Câmera) + Galeria */}
+                    <div className="flex items-center gap-2 shrink-0 pt-1 sm:pt-0">
+                      <label
+                        className={`inline-flex items-center justify-center gap-1.5 h-10 px-4 rounded-lg text-xs font-bold shadow-xs cursor-pointer transition-all select-none ${
+                          isBusy
+                            ? "bg-muted text-muted-foreground pointer-events-none"
+                            : "bg-primary hover:bg-primary/90 text-primary-foreground active:scale-95"
+                        }`}
+                      >
+                        {isBusy ? (
+                          <Loader2 className="h-4 w-4 animate-spin" />
+                        ) : (
+                          <Camera className="h-4 w-4" />
+                        )}
+                        <span>{isBusy ? "Salvando..." : "Tirar Foto"}</span>
+                        <input
+                          type="file"
+                          accept="image/*"
+                          capture="environment"
+                          className="hidden"
+                          onChange={(e) => {
+                            handleAddPhotos(photoKey, e.target.files);
+                            e.target.value = "";
+                          }}
+                        />
+                      </label>
+
+                      <label
+                        className={`inline-flex items-center justify-center gap-1.5 h-10 px-3 rounded-lg border text-xs font-semibold cursor-pointer transition-all select-none ${
+                          isBusy
+                            ? "bg-muted text-muted-foreground pointer-events-none"
+                            : "bg-background hover:bg-muted text-foreground active:scale-95"
+                        }`}
+                        title="Escolher uma ou várias fotos já tiradas na galeria"
+                      >
+                        <ImagePlus className="h-4 w-4 text-primary" />
+                        <span>Galeria</span>
+                        <input
+                          type="file"
+                          accept="image/*"
+                          multiple
+                          className="hidden"
+                          onChange={(e) => {
+                            handleAddPhotos(photoKey, e.target.files);
+                            e.target.value = "";
+                          }}
+                        />
+                      </label>
+                    </div>
+                  </div>
+
+                  {/* Serviço / Tarefa do Dia (Editável direto aqui se mudou hoje) */}
+                  <div className="flex items-center gap-2">
+                    <span className="text-[11px] font-semibold text-muted-foreground shrink-0">
+                      Serviço de hoje:
+                    </span>
+                    <Input
+                      value={currentTaskVal}
+                      onChange={(e) =>
+                        setTaskOverrides((prev) => ({ ...prev, [team.id]: e.target.value }))
+                      }
+                      onBlur={(e) => handleSaveTaskOverrideToTeam(team, e.target.value)}
+                      placeholder="Descreva o serviço que a equipe está fazendo hoje..."
+                      className="h-8 text-xs bg-muted/30"
+                    />
+                  </div>
+                </CardHeader>
+
+                {/* Grade de Fotos Tiradas da Equipe */}
+                {hasPhotos && (
+                  <CardContent className="p-4 pt-0">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3 pt-2 border-t">
+                      {teamPhotos.map((photo, idx) => (
+                        <div
+                          key={photo.id}
+                          className="rounded-xl border bg-muted/20 overflow-hidden flex flex-col"
+                        >
+                          <div className="relative aspect-[4/3] bg-slate-100 dark:bg-slate-900 overflow-hidden group">
+                            <img
+                              src={photo.dataUrl}
+                              alt={photo.caption || `Foto ${idx + 1} - ${team.name}`}
+                              onClick={() => setZoomedPhoto(photo)}
+                              className="w-full h-full object-cover cursor-zoom-in"
+                            />
+                            <span className="absolute top-2 left-2 bg-slate-900/85 text-white text-[10px] font-bold px-2 py-0.5 rounded-md">
+                              {photo.capturedAt}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => handleDeletePhoto(photo.id)}
+                              className="absolute top-2 right-2 h-7 w-7 rounded-full bg-red-600/90 hover:bg-red-700 text-white flex items-center justify-center shadow-md cursor-pointer"
+                              title="Remover esta foto"
+                            >
+                              <X className="h-4 w-4" />
+                            </button>
+                          </div>
+
+                          <div className="p-2 space-y-1.5">
+                            <Input
+                              value={photo.caption}
+                              onChange={(e) => handleUpdateCaption(photo.id, e.target.value)}
+                              placeholder={`Legenda da foto ${idx + 1} (opcional)...`}
+                              className="h-7 text-[11px] bg-background"
+                            />
+                            <div className="flex flex-wrap gap-1">
+                              {QUICK_CAPTIONS.slice(0, 3).map((chip) => (
+                                <button
+                                  key={chip}
+                                  type="button"
+                                  onClick={() => handleUpdateCaption(photo.id, chip)}
+                                  className="text-[9px] px-1.5 py-0.5 rounded border bg-background hover:bg-primary/10 hover:text-primary text-muted-foreground cursor-pointer transition-colors"
+                                >
+                                  {chip}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </CardContent>
+                )}
+              </Card>
+            );
+          })}
+        </div>
+      )}
+
+      {/* ── Seção Extra: Fotos Gerais da Obra (Opcional) ──────────────────── */}
+      <Card className="shadow-xs border-dashed">
+        <CardHeader className="p-4 pb-3">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div>
+              <CardTitle className="text-sm font-bold flex items-center gap-2">
+                <Building2 className="h-4 w-4 text-primary" />
+                Fotos Gerais da Obra / Áreas Comuns (Opcional)
+                {generalPhotos.length > 0 && (
+                  <Badge className="bg-emerald-600 text-white text-[10px] py-0">
+                    {generalPhotos.length} foto(s)
+                  </Badge>
+                )}
+              </CardTitle>
+              <CardDescription className="text-xs">
+                Para fachada, recebimento de material, concretagem ou registros gerais fora de uma equipe específica
+              </CardDescription>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <label className="inline-flex items-center gap-1.5 h-9 px-3 rounded-lg bg-slate-800 hover:bg-slate-900 text-white text-xs font-semibold cursor-pointer">
+                <Camera className="h-4 w-4" />
+                <span>Tirar Foto</span>
+                <input
+                  type="file"
+                  accept="image/*"
+                  capture="environment"
+                  className="hidden"
+                  onChange={(e) => {
+                    handleAddPhotos(GENERAL_KEY, e.target.files);
+                    e.target.value = "";
+                  }}
+                />
+              </label>
+              <label className="inline-flex items-center gap-1.5 h-9 px-3 rounded-lg border bg-background hover:bg-muted text-xs font-semibold cursor-pointer">
+                <ImagePlus className="h-4 w-4 text-primary" />
+                <span>Galeria</span>
+                <input
+                  type="file"
+                  accept="image/*"
+                  multiple
+                  className="hidden"
+                  onChange={(e) => {
+                    handleAddPhotos(GENERAL_KEY, e.target.files);
+                    e.target.value = "";
+                  }}
+                />
+              </label>
+            </div>
+          </div>
+        </CardHeader>
+        {generalPhotos.length > 0 && (
+          <CardContent className="p-4 pt-0">
+            <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3 pt-2 border-t">
+              {generalPhotos.map((photo, idx) => (
+                <div key={photo.id} className="rounded-xl border bg-muted/20 overflow-hidden">
+                  <div className="relative aspect-[4/3] bg-slate-100">
+                    <img
+                      src={photo.dataUrl}
+                      alt={photo.caption || `Foto Geral ${idx + 1}`}
+                      onClick={() => setZoomedPhoto(photo)}
+                      className="w-full h-full object-cover cursor-zoom-in"
+                    />
+                    <span className="absolute top-2 left-2 bg-slate-900/85 text-white text-[10px] font-bold px-2 py-0.5 rounded-md">
+                      {photo.capturedAt}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => handleDeletePhoto(photo.id)}
+                      className="absolute top-2 right-2 h-7 w-7 rounded-full bg-red-600/90 text-white flex items-center justify-center cursor-pointer"
+                    >
+                      <X className="h-4 w-4" />
+                    </button>
+                  </div>
+                  <div className="p-2">
+                    <Input
+                      value={photo.caption}
+                      onChange={(e) => handleUpdateCaption(photo.id, e.target.value)}
+                      placeholder="Legenda do registro geral..."
+                      className="h-7 text-[11px] bg-background"
+                    />
+                  </div>
+                </div>
+              ))}
+            </div>
+          </CardContent>
+        )}
+      </Card>
+
+      {/* ── Ocorrências Gerais do Dia ─────────────────────────────────────── */}
+      <Card className="shadow-xs">
+        <CardHeader className="p-4 pb-2">
+          <CardTitle className="text-sm font-bold flex items-center gap-2">
+            <MessageSquare className="h-4 w-4 text-primary" />
+            Ocorrências / Observações Gerais do Dia (Opcional)
+          </CardTitle>
+        </CardHeader>
+        <CardContent className="p-4 pt-1">
+          <textarea
+            rows={3}
+            value={generalNotes}
+            onChange={(e) => setGeneralNotes(e.target.value)}
+            placeholder="Ex: Recebimento de 2 caminhões de areia às 09h. Chuva leve às 15h sem paralisação. Visita do engenheiro calculista..."
+            className="w-full rounded-lg border border-input bg-background p-3 text-xs focus:outline-none focus:ring-2 focus:ring-ring"
+          />
+        </CardContent>
+      </Card>
+
+      {/* ── Barra Fixa Inferior: BAIXAR RELATÓRIO DE HOJE (PDF) ───────────── */}
+      <div className="fixed bottom-16 md:bottom-0 left-0 md:left-64 right-0 z-30 bg-background/95 backdrop-blur border-t shadow-[0_-8px_20px_-10px_rgba(0,0,0,0.15)] px-4 py-3">
+        <div className="max-w-6xl mx-auto flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-muted-foreground">
+            <label className="inline-flex items-center gap-1.5 cursor-pointer font-medium text-foreground">
+              <input
+                type="checkbox"
+                checked={autoClearAfterDownload}
+                onChange={(e) => setAutoClearAfterDownload(e.target.checked)}
+                className="h-3.5 w-3.5 rounded text-primary cursor-pointer"
+              />
+              <span>Apagar fotos após baixar o PDF</span>
+            </label>
+
+            <label className="inline-flex items-center gap-1.5 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={includeTeamsWithoutPhotos}
+                onChange={(e) => setIncludeTeamsWithoutPhotos(e.target.checked)}
+                className="h-3.5 w-3.5 rounded text-primary cursor-pointer"
+              />
+              <span>Listar equipes sem foto</span>
+            </label>
+          </div>
+
+          <Button
+            onClick={handleDownloadRdoPdf}
+            disabled={isGeneratingPdf}
+            className="h-11 px-6 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs md:text-sm uppercase tracking-wide shadow-md gap-2 cursor-pointer"
+          >
+            {isGeneratingPdf ? (
+              <>
+                <Loader2 className="h-4 w-4 animate-spin" />
+                Montando PDF ({totalPhotosCount} fotos)...
+              </>
+            ) : (
+              <>
+                <FileDown className="h-5 w-5" />
+                Baixar Relatório de Hoje ({totalPhotosCount} foto{totalPhotosCount !== 1 ? "s" : ""})
+              </>
+            )}
+          </Button>
+        </div>
+      </div>
+
+      {/* Lightbox para ampliar qualquer foto tirada */}
+      {zoomedPhoto && (
+        <div
+          className="fixed inset-0 z-50 bg-black/85 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setZoomedPhoto(null)}
+        >
+          <div
+            className="max-w-4xl w-full bg-slate-950 rounded-2xl overflow-hidden border border-slate-800 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between px-4 py-2.5 border-b border-slate-800 text-white text-xs">
+              <span className="font-semibold">
+                Capturada às {zoomedPhoto.capturedAt} • {formatBytes(zoomedPhoto.sizeBytes)}
+              </span>
+              <button
+                type="button"
+                onClick={() => setZoomedPhoto(null)}
+                className="h-7 w-7 rounded-full bg-slate-800 hover:bg-slate-700 flex items-center justify-center cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="max-h-[75vh] flex items-center justify-center bg-black p-2">
+              <img
+                src={zoomedPhoto.dataUrl}
+                alt={zoomedPhoto.caption || "Foto ampliada"}
+                className="max-h-[72vh] w-auto object-contain rounded"
+              />
+            </div>
+            {zoomedPhoto.caption && (
+              <div className="px-4 py-2.5 text-xs text-slate-200 border-t border-slate-800">
+                {zoomedPhoto.caption}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

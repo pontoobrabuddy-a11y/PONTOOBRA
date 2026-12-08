@@ -80,7 +80,7 @@ export async function generateAndDownloadRdoPdf(payload: RdoPdfPayload): Promise
 
   const pageW = 210;
   const pageH = 297;
-  const margin = 12;
+  const margin = 10;
   const contentW = pageW - margin * 2;
   let y = margin;
 
@@ -181,7 +181,255 @@ export async function generateAndDownloadRdoPdf(payload: RdoPdfPayload): Promise
 
   y += 23;
 
-  // ── 2B. RELAÇÃO DE AUSÊNCIAS / FALTAS DO DIA ───────────────────────────────
+  // ── 3. SEÇÕES POR EQUIPE + FOTOS EM GRADE AMPLIADA ─────────────────────────
+  const photoGap = 3.5;
+  const colW = (contentW - photoGap) / 2;
+  const photoBoxH = 82; // altura ampliada de cada moldura fotográfica (mm)
+  const singlePhotoW = 136; // largura ampliada quando a equipe tem apenas 1 foto
+  const singlePhotoH = 90;
+
+  let lastSupervisorGroup: string | null = null;
+
+  for (let sIdx = 0; sIdx < payload.sections.length; sIdx++) {
+    const sec = payload.sections[sIdx];
+
+    // Faixa separadora de Encarregado quando a organização por encarregado está ativa
+    if (payload.groupBySupervisor && sec.supervisorGroup && sec.supervisorGroup !== lastSupervisorGroup) {
+      lastSupervisorGroup = sec.supervisorGroup;
+      ensureSpace(24);
+      doc.setFillColor(30, 41, 59); // Slate-800
+      doc.roundedRect(margin, y, contentW, 7.5, 1.5, 1.5, "F");
+      doc.setFont("helvetica", "bold");
+      doc.setFontSize(8.5);
+      doc.setTextColor(255, 255, 255);
+      doc.text(`ENCARREGADO: ${sec.supervisorGroup.toUpperCase()}`, margin + 4, y + 5);
+      y += 9.5;
+    }
+
+    // Prepara texto quebrado para saber a altura exata do cabeçalho da equipe
+    doc.setFont("helvetica", "normal");
+    doc.setFontSize(8.2);
+    const taskLines = doc.splitTextToSize(
+      `Serviço / Tarefa: ${sec.taskDescription || "Não especificado"}`,
+      contentW - 8
+    );
+    const memberLines = sec.membersText
+      ? doc.splitTextToSize(`Integrantes: ${sec.membersText}`, contentW - 8)
+      : [];
+
+    const headerH =
+      10 +
+      taskLines.length * 4 +
+      memberLines.length * 3.8 +
+      (sec.commandText || sec.location ? 4.5 : 0);
+
+    // Garante que o cabeçalho da equipe não fique órfão no fim da página
+    const firstRowPhotoH = sec.photos.length === 1 ? singlePhotoH : photoBoxH;
+    const minBlockNeeded = headerH + (sec.photos.length > 0 ? firstRowPhotoH + 14 : 6);
+    ensureSpace(minBlockNeeded);
+
+    // Cabeçalho da Equipe
+    doc.setFillColor(241, 245, 249);
+    doc.setDrawColor(203, 213, 225);
+    doc.roundedRect(margin, y, contentW, headerH, 2, 2, "FD");
+
+    // Faixa lateral de destaque azul escuro
+    doc.setFillColor(15, 23, 42);
+    doc.rect(margin, y, 2.2, headerH, "F");
+
+    let curY = y + 5.5;
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(10);
+    doc.setTextColor(15, 23, 42);
+    doc.text(`${sIdx + 1}. ${sec.name}`, margin + 5, curY);
+
+    // Badge de status e contagem de fotos à direita
+    const badgeText = `${sec.statusLabel}  •  ${sec.photos.length} foto${sec.photos.length !== 1 ? "s" : ""}`;
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(7.5);
+    doc.setTextColor(51, 65, 85);
+    doc.text(badgeText, margin + contentW - 4, curY, { align: "right" });
+
+    curY += 4.5;
+
+    if (sec.commandText || sec.location) {
+      doc.setFont("helvetica", "normal");
+      doc.setFontSize(7.8);
+      doc.setTextColor(71, 85, 105);
+      const metaParts: string[] = [];
+      if (sec.location) metaParts.push(`Local/Frente: ${sec.location}`);
+      if (sec.commandText) metaParts.push(`Comando: ${sec.commandText}`);
+      doc.text(metaParts.join("   |   "), margin + 5, curY);
+      curY += 4.2;
+    }
+
+    if (memberLines.length > 0) {
+      doc.setFont("helvetica", "normal");
+      doc.setFontSize(7.8);
+      doc.setTextColor(51, 65, 85);
+      doc.text(memberLines, margin + 5, curY);
+      curY += memberLines.length * 3.8;
+    }
+
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(8.2);
+    doc.setTextColor(15, 23, 42);
+    doc.text(taskLines, margin + 5, curY);
+
+    y += headerH + 3;
+
+    // Grade de Fotos (ampliada: 1 foto centralizada grande ou 2 colunas ampliadas)
+    if (sec.photos.length === 0) {
+      doc.setFont("helvetica", "italic");
+      doc.setFontSize(7.8);
+      doc.setTextColor(148, 163, 184);
+      doc.text("Nenhuma foto registrada para esta equipe nesta ronda.", margin + 5, y + 3);
+      y += 8;
+    } else if (sec.photos.length === 1) {
+      const photo = sec.photos[0];
+      const captionH = 8.5;
+      const rowH = singlePhotoH + captionH + 3;
+      ensureSpace(rowH);
+
+      const boxX = margin + (contentW - singlePhotoW) / 2;
+      const boxY = y;
+
+      doc.setFillColor(255, 255, 255);
+      doc.setDrawColor(203, 213, 225);
+      doc.roundedRect(boxX, boxY, singlePhotoW, singlePhotoH + captionH, 1.5, 1.5, "FD");
+
+      const imgPad = 1;
+      const maxImgW = singlePhotoW - imgPad * 2;
+      const maxImgH = singlePhotoH - imgPad * 2;
+      const ratio = photo.width && photo.height ? photo.width / photo.height : 4 / 3;
+
+      let drawW = maxImgW;
+      let drawH = drawW / ratio;
+      if (drawH > maxImgH) {
+        drawH = maxImgH;
+        drawW = drawH * ratio;
+      }
+
+      const imgX = boxX + (singlePhotoW - drawW) / 2;
+      const imgY = boxY + imgPad + (maxImgH - drawH) / 2;
+
+      doc.setFillColor(241, 245, 249);
+      doc.rect(boxX + imgPad, boxY + imgPad, maxImgW, maxImgH, "F");
+
+      try {
+        doc.addImage(photo.dataUrl, "JPEG", imgX, imgY, drawW, drawH, undefined, "FAST");
+      } catch {}
+
+      doc.setFillColor(15, 23, 42);
+      doc.roundedRect(boxX + singlePhotoW - 16, boxY + 2.5, 13.5, 4.8, 1, 1, "F");
+      doc.setFont("helvetica", "bold");
+      doc.setFontSize(6.5);
+      doc.setTextColor(255, 255, 255);
+      doc.text(photo.capturedAt || "--:--", boxX + singlePhotoW - 9.25, boxY + 5.8, { align: "center" });
+
+      doc.setFont("helvetica", "normal");
+      doc.setFontSize(7.8);
+      doc.setTextColor(30, 41, 59);
+      const capText = photo.caption?.trim()
+        ? photo.caption.trim()
+        : `Foto 1 — ${sec.name} (${photo.capturedAt})`;
+      const trimmedCap = doc.splitTextToSize(capText, singlePhotoW - 4)[0] || capText;
+      doc.text(trimmedCap, boxX + 2.5, boxY + singlePhotoH + 5.3);
+
+      y += rowH;
+    } else {
+      for (let i = 0; i < sec.photos.length; i += 2) {
+        const pair = sec.photos.slice(i, i + 2);
+        const captionH = 8.5;
+        const rowH = photoBoxH + captionH + 3;
+
+        ensureSpace(rowH);
+
+        pair.forEach((photo, colIdx) => {
+          const boxX = margin + colIdx * (colW + photoGap);
+          const boxY = y;
+
+          // Moldura externa
+          doc.setFillColor(255, 255, 255);
+          doc.setDrawColor(203, 213, 225);
+          doc.roundedRect(boxX, boxY, colW, photoBoxH + captionH, 1.5, 1.5, "FD");
+
+          // Área da foto com preservação de proporção (contain)
+          const imgPad = 1;
+          const maxImgW = colW - imgPad * 2;
+          const maxImgH = photoBoxH - imgPad * 2;
+          const ratio = photo.width && photo.height ? photo.width / photo.height : 4 / 3;
+
+          let drawW = maxImgW;
+          let drawH = drawW / ratio;
+          if (drawH > maxImgH) {
+            drawH = maxImgH;
+            drawW = drawH * ratio;
+          }
+
+          const imgX = boxX + (colW - drawW) / 2;
+          const imgY = boxY + imgPad + (maxImgH - drawH) / 2;
+
+          // Fundo cinza clarinho atrás da foto
+          doc.setFillColor(241, 245, 249);
+          doc.rect(boxX + imgPad, boxY + imgPad, maxImgW, maxImgH, "F");
+
+          try {
+            doc.addImage(photo.dataUrl, "JPEG", imgX, imgY, drawW, drawH, undefined, "FAST");
+          } catch {}
+
+          // Selo de horário no canto superior direito da foto
+          doc.setFillColor(15, 23, 42);
+          doc.roundedRect(boxX + colW - 16, boxY + 2.5, 13.5, 4.8, 1, 1, "F");
+          doc.setFont("helvetica", "bold");
+          doc.setFontSize(6.5);
+          doc.setTextColor(255, 255, 255);
+          doc.text(photo.capturedAt || "--:--", boxX + colW - 9.25, boxY + 5.8, { align: "center" });
+
+          // Legenda abaixo da foto
+          doc.setFont("helvetica", "normal");
+          doc.setFontSize(7.5);
+          doc.setTextColor(30, 41, 59);
+          const capText = photo.caption?.trim()
+            ? photo.caption.trim()
+            : `Foto ${i + colIdx + 1} — ${sec.name} (${photo.capturedAt})`;
+          const trimmedCap = doc.splitTextToSize(capText, colW - 4)[0] || capText;
+          doc.text(trimmedCap, boxX + 2.5, boxY + photoBoxH + 5.2);
+        });
+
+        y += rowH;
+      }
+    }
+
+    y += 3;
+  }
+
+  // ── 4. OCORRÊNCIAS GERAIS DO DIA ───────────────────────────────────────────
+  if (payload.generalNotes.trim()) {
+    doc.setFont("helvetica", "normal");
+    doc.setFontSize(8.5);
+    const noteLines = doc.splitTextToSize(payload.generalNotes.trim(), contentW - 8);
+    const boxH = Math.max(16, noteLines.length * 4.4 + 10);
+    ensureSpace(boxH + 6);
+
+    doc.setFillColor(255, 251, 235);
+    doc.setDrawColor(252, 211, 77);
+    doc.roundedRect(margin, y, contentW, boxH, 2, 2, "FD");
+
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(8);
+    doc.setTextColor(146, 64, 14);
+    doc.text("OCORRÊNCIAS E OBSERVAÇÕES GERAIS DA OBRA", margin + 4, y + 5.5);
+
+    doc.setFont("helvetica", "normal");
+    doc.setFontSize(8.5);
+    doc.setTextColor(30, 41, 59);
+    doc.text(noteLines, margin + 4, y + 10.5);
+
+    y += boxH + 6;
+  }
+
+  // ── 5. RELAÇÃO DE AUSÊNCIAS / FALTAS DO DIA (NO FIM DO RELATÓRIO) ──────────
   const absences = payload.absences || [];
   if (absences.length === 0) {
     ensureSpace(10);
@@ -194,8 +442,8 @@ export async function generateAndDownloadRdoPdf(payload: RdoPdfPayload): Promise
     doc.text("AUSÊNCIAS NO DIA: Nenhuma falta ou ausência registrada no ponto de hoje.", margin + 4, y + 5);
     y += 11;
   } else {
-    const colNameW = 54;
-    const colRoleW = 48;
+    const colNameW = 56;
+    const colRoleW = 50;
     const colTypeW = 30;
     const colObsW = contentW - colNameW - colRoleW - colTypeW - 6;
 
@@ -283,200 +531,7 @@ export async function generateAndDownloadRdoPdf(payload: RdoPdfPayload): Promise
     y += 5;
   }
 
-  // ── 3. SEÇÕES POR EQUIPE + FOTOS EM GRADE 2xN ──────────────────────────────
-  const photoGap = 4;
-  const colW = (contentW - photoGap) / 2;
-  const photoBoxH = 60; // altura de cada moldura fotográfica (mm)
-
-  let lastSupervisorGroup: string | null = null;
-
-  for (let sIdx = 0; sIdx < payload.sections.length; sIdx++) {
-    const sec = payload.sections[sIdx];
-
-    // Faixa separadora de Encarregado quando a organização por encarregado está ativa
-    if (payload.groupBySupervisor && sec.supervisorGroup && sec.supervisorGroup !== lastSupervisorGroup) {
-      lastSupervisorGroup = sec.supervisorGroup;
-      ensureSpace(24);
-      doc.setFillColor(30, 41, 59); // Slate-800
-      doc.roundedRect(margin, y, contentW, 7.5, 1.5, 1.5, "F");
-      doc.setFont("helvetica", "bold");
-      doc.setFontSize(8.5);
-      doc.setTextColor(255, 255, 255);
-      doc.text(`ENCARREGADO: ${sec.supervisorGroup.toUpperCase()}`, margin + 4, y + 5);
-      y += 9.5;
-    }
-
-    // Prepara texto quebrado para saber a altura exata do cabeçalho da equipe
-    doc.setFont("helvetica", "normal");
-    doc.setFontSize(8.2);
-    const taskLines = doc.splitTextToSize(
-      `Serviço / Tarefa: ${sec.taskDescription || "Não especificado"}`,
-      contentW - 8
-    );
-    const memberLines = sec.membersText
-      ? doc.splitTextToSize(`Integrantes: ${sec.membersText}`, contentW - 8)
-      : [];
-
-    const headerH =
-      10 +
-      taskLines.length * 4 +
-      memberLines.length * 3.8 +
-      (sec.commandText || sec.location ? 4.5 : 0);
-
-    // Garante que o cabeçalho da equipe não fique órfão no fim da página
-    const minBlockNeeded = headerH + (sec.photos.length > 0 ? photoBoxH + 14 : 6);
-    ensureSpace(minBlockNeeded);
-
-    // Cabeçalho da Equipe
-    doc.setFillColor(241, 245, 249);
-    doc.setDrawColor(203, 213, 225);
-    doc.roundedRect(margin, y, contentW, headerH, 2, 2, "FD");
-
-    // Faixa lateral de destaque azul escuro
-    doc.setFillColor(15, 23, 42);
-    doc.rect(margin, y, 2.2, headerH, "F");
-
-    let curY = y + 5.5;
-    doc.setFont("helvetica", "bold");
-    doc.setFontSize(10);
-    doc.setTextColor(15, 23, 42);
-    doc.text(`${sIdx + 1}. ${sec.name}`, margin + 5, curY);
-
-    // Badge de status e contagem de fotos à direita
-    const badgeText = `${sec.statusLabel}  •  ${sec.photos.length} foto${sec.photos.length !== 1 ? "s" : ""}`;
-    doc.setFont("helvetica", "bold");
-    doc.setFontSize(7.5);
-    doc.setTextColor(51, 65, 85);
-    doc.text(badgeText, margin + contentW - 4, curY, { align: "right" });
-
-    curY += 4.5;
-
-    if (sec.commandText || sec.location) {
-      doc.setFont("helvetica", "normal");
-      doc.setFontSize(7.8);
-      doc.setTextColor(71, 85, 105);
-      const metaParts: string[] = [];
-      if (sec.location) metaParts.push(`Local/Frente: ${sec.location}`);
-      if (sec.commandText) metaParts.push(`Comando: ${sec.commandText}`);
-      doc.text(metaParts.join("   |   "), margin + 5, curY);
-      curY += 4.2;
-    }
-
-    if (memberLines.length > 0) {
-      doc.setFont("helvetica", "normal");
-      doc.setFontSize(7.8);
-      doc.setTextColor(51, 65, 85);
-      doc.text(memberLines, margin + 5, curY);
-      curY += memberLines.length * 3.8;
-    }
-
-    doc.setFont("helvetica", "bold");
-    doc.setFontSize(8.2);
-    doc.setTextColor(15, 23, 42);
-    doc.text(taskLines, margin + 5, curY);
-
-    y += headerH + 3;
-
-    // Grade de Fotos (2 colunas por linha)
-    if (sec.photos.length === 0) {
-      doc.setFont("helvetica", "italic");
-      doc.setFontSize(7.8);
-      doc.setTextColor(148, 163, 184);
-      doc.text("Nenhuma foto registrada para esta equipe nesta ronda.", margin + 5, y + 3);
-      y += 8;
-    } else {
-      for (let i = 0; i < sec.photos.length; i += 2) {
-        const pair = sec.photos.slice(i, i + 2);
-        const captionH = 8.5;
-        const rowH = photoBoxH + captionH + 3;
-
-        ensureSpace(rowH);
-
-        pair.forEach((photo, colIdx) => {
-          const boxX = margin + colIdx * (colW + photoGap);
-          const boxY = y;
-
-          // Moldura externa
-          doc.setFillColor(255, 255, 255);
-          doc.setDrawColor(203, 213, 225);
-          doc.roundedRect(boxX, boxY, colW, photoBoxH + captionH, 1.5, 1.5, "FD");
-
-          // Área da foto com preservação de proporção (contain)
-          const imgPad = 1.5;
-          const maxImgW = colW - imgPad * 2;
-          const maxImgH = photoBoxH - imgPad * 2;
-          const ratio = photo.width && photo.height ? photo.width / photo.height : 4 / 3;
-
-          let drawW = maxImgW;
-          let drawH = drawW / ratio;
-          if (drawH > maxImgH) {
-            drawH = maxImgH;
-            drawW = drawH * ratio;
-          }
-
-          const imgX = boxX + (colW - drawW) / 2;
-          const imgY = boxY + imgPad + (maxImgH - drawH) / 2;
-
-          // Fundo cinza clarinho atrás da foto
-          doc.setFillColor(241, 245, 249);
-          doc.rect(boxX + imgPad, boxY + imgPad, maxImgW, maxImgH, "F");
-
-          try {
-            doc.addImage(photo.dataUrl, "JPEG", imgX, imgY, drawW, drawH, undefined, "FAST");
-          } catch {}
-
-          // Selo de horário no canto superior direito da foto
-          doc.setFillColor(15, 23, 42);
-          doc.roundedRect(boxX + colW - 16, boxY + 2.5, 13.5, 4.8, 1, 1, "F");
-          doc.setFont("helvetica", "bold");
-          doc.setFontSize(6.5);
-          doc.setTextColor(255, 255, 255);
-          doc.text(photo.capturedAt || "--:--", boxX + colW - 9.25, boxY + 5.8, { align: "center" });
-
-          // Legenda abaixo da foto
-          doc.setFont("helvetica", "normal");
-          doc.setFontSize(7.5);
-          doc.setTextColor(30, 41, 59);
-          const capText = photo.caption?.trim()
-            ? photo.caption.trim()
-            : `Foto ${i + colIdx + 1} — ${sec.name} (${photo.capturedAt})`;
-          const trimmedCap = doc.splitTextToSize(capText, colW - 4)[0] || capText;
-          doc.text(trimmedCap, boxX + 2.5, boxY + photoBoxH + 5.2);
-        });
-
-        y += rowH;
-      }
-    }
-
-    y += 3;
-  }
-
-  // ── 4. OCORRÊNCIAS GERAIS DO DIA ───────────────────────────────────────────
-  if (payload.generalNotes.trim()) {
-    doc.setFont("helvetica", "normal");
-    doc.setFontSize(8.5);
-    const noteLines = doc.splitTextToSize(payload.generalNotes.trim(), contentW - 8);
-    const boxH = Math.max(16, noteLines.length * 4.4 + 10);
-    ensureSpace(boxH + 6);
-
-    doc.setFillColor(255, 251, 235);
-    doc.setDrawColor(252, 211, 77);
-    doc.roundedRect(margin, y, contentW, boxH, 2, 2, "FD");
-
-    doc.setFont("helvetica", "bold");
-    doc.setFontSize(8);
-    doc.setTextColor(146, 64, 14);
-    doc.text("OCORRÊNCIAS E OBSERVAÇÕES GERAIS DA OBRA", margin + 4, y + 5.5);
-
-    doc.setFont("helvetica", "normal");
-    doc.setFontSize(8.5);
-    doc.setTextColor(30, 41, 59);
-    doc.text(noteLines, margin + 4, y + 10.5);
-
-    y += boxH + 6;
-  }
-
-  // ── 5. CAMPO DE ASSINATURAS ────────────────────────────────────────────────
+  // ── 6. CAMPO DE ASSINATURAS ────────────────────────────────────────────────
   ensureSpace(26);
   y += 8;
   const sigW = (contentW - 18) / 2;

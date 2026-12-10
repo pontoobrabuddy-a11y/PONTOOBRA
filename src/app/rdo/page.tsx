@@ -98,6 +98,37 @@ const getNowTimeHHMM = (): string => {
 };
 
 const GENERAL_KEY = "__geral_obra__";
+const NO_BLOCK_LABEL = "Outras Frentes / Sem Bloco Definido";
+
+function extractTeamBlock(location?: string | null, task?: string | null): string {
+  const loc = (location || "").trim();
+  const locMatch = loc.match(/\bbloco\s*([a-z0-9]+)/i);
+  if (locMatch) {
+    return `Bloco ${locMatch[1].toUpperCase()}`;
+  }
+  const tsk = (task || "").trim();
+  const tskMatch = tsk.match(/\bbloco\s*([a-z0-9]+)/i);
+  if (tskMatch) {
+    return `Bloco ${tskMatch[1].toUpperCase()}`;
+  }
+  return "";
+}
+
+function getBlockSortRank(blockName: string): number {
+  const upper = blockName.trim().toUpperCase();
+  if (upper === "BLOCO A") return 0;
+  if (upper === "BLOCO B") return 1;
+  if (upper.startsWith("BLOCO ")) return 2;
+  if (upper === "REGISTROS GERAIS DA OBRA") return 100;
+  return 99;
+}
+
+function compareBlockNames(a: string, b: string): number {
+  const rankA = getBlockSortRank(a);
+  const rankB = getBlockSortRank(b);
+  if (rankA !== rankB) return rankA - rankB;
+  return a.localeCompare(b, "pt-BR");
+}
 
 export default function RdoPage() {
   const { employees, attendance } = useStore();
@@ -129,14 +160,23 @@ export default function RdoPage() {
   // UI Filters & Options
   const [searchTerm, setSearchTerm] = useState("");
   const [filterMode, setFilterMode] = useState<"todas" | "pendentes" | "fotografadas">("todas");
-  const [groupBySupervisor, setGroupBySupervisor] = useState<boolean>(() => {
+  const [groupMode, setGroupMode] = useState<"bloco" | "encarregado" | "lista">(() => {
     if (typeof window !== "undefined") {
-      return localStorage.getItem("ponto_rdo_group_by_supervisor") === "true";
+      const saved = localStorage.getItem("ponto_rdo_group_mode");
+      if (saved === "bloco" || saved === "encarregado" || saved === "lista") return saved;
     }
-    return false;
+    return "bloco";
   });
+  const [pdfOrderMode, setPdfOrderMode] = useState<"bloco" | "encarregado">(() => {
+    if (typeof window !== "undefined") {
+      const saved = localStorage.getItem("ponto_rdo_pdf_order_mode");
+      if (saved === "bloco" || saved === "encarregado") return saved;
+    }
+    return "bloco";
+  });
+  const [selectedBlock, setSelectedBlock] = useState<string>("TODOS");
   const [selectedSupervisor, setSelectedSupervisor] = useState<string>("TODOS");
-  const [collapsedSupervisors, setCollapsedSupervisors] = useState<Record<string, boolean>>({});
+  const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
   const [showAbsencesList, setShowAbsencesList] = useState<boolean>(true);
   const [showHiddenTeams, setShowHiddenTeams] = useState(false);
   const [includeTeamsWithoutPhotos, setIncludeTeamsWithoutPhotos] = useState(true);
@@ -144,20 +184,26 @@ export default function RdoPage() {
   const [zoomedPhoto, setZoomedPhoto] = useState<RdoTempPhoto | null>(null);
   const [successBanner, setSuccessBanner] = useState<string | null>(null);
 
-  const toggleGroupBySupervisor = () => {
-    setGroupBySupervisor((prev) => {
-      const next = !prev;
-      if (typeof window !== "undefined") {
-        try {
-          localStorage.setItem("ponto_rdo_group_by_supervisor", String(next));
-        } catch {}
-      }
-      return next;
-    });
+  const changeGroupMode = (mode: "bloco" | "encarregado" | "lista") => {
+    setGroupMode(mode);
+    if (typeof window !== "undefined") {
+      try {
+        localStorage.setItem("ponto_rdo_group_mode", mode);
+      } catch {}
+    }
   };
 
-  const toggleSupervisorCollapse = (supKey: string) => {
-    setCollapsedSupervisors((prev) => ({ ...prev, [supKey]: !prev[supKey] }));
+  const changePdfOrderMode = (mode: "bloco" | "encarregado") => {
+    setPdfOrderMode(mode);
+    if (typeof window !== "undefined") {
+      try {
+        localStorage.setItem("ponto_rdo_pdf_order_mode", mode);
+      } catch {}
+    }
+  };
+
+  const toggleGroupCollapse = (grpKey: string) => {
+    setCollapsedGroups((prev) => ({ ...prev, [grpKey]: !prev[grpKey] }));
   };
 
   // Load fixed/daily teams and temporary IndexedDB photos for selected date
@@ -318,6 +364,23 @@ export default function RdoPage() {
   const totalPhotosCount = photos.length;
   const totalBytes = useMemo(() => photos.reduce((acc, p) => acc + (p.sizeBytes || 0), 0), [photos]);
 
+  const availableBlocks = useMemo(() => {
+    const counts = new Map<string, number>();
+    let withoutBlock = 0;
+    visibleTeams.forEach((t) => {
+      const blk = extractTeamBlock(t.location, taskOverrides[t.id] ?? t.task_description);
+      if (blk) {
+        counts.set(blk, (counts.get(blk) || 0) + 1);
+      } else {
+        withoutBlock++;
+      }
+    });
+    const list = Array.from(counts.entries())
+      .sort((a, b) => compareBlockNames(a[0], b[0]))
+      .map(([name, count]) => ({ name, count }));
+    return { list, withoutBlock };
+  }, [visibleTeams, taskOverrides]);
+
   const availableSupervisors = useMemo(() => {
     const counts = new Map<string, number>();
     let withoutSupervisor = 0;
@@ -340,6 +403,15 @@ export default function RdoPage() {
       const count = photosByKey[getTeamPhotoKey(team)]?.length || 0;
       if (filterMode === "pendentes" && count > 0) return false;
       if (filterMode === "fotografadas" && count === 0) return false;
+
+      if (selectedBlock !== "TODOS") {
+        const blk = extractTeamBlock(team.location, taskOverrides[team.id] ?? team.task_description);
+        if (selectedBlock === "__SEM_BLOCO__") {
+          if (blk !== "") return false;
+        } else if (blk !== selectedBlock) {
+          return false;
+        }
+      }
 
       if (selectedSupervisor !== "TODOS") {
         const sup = formatShortCommandName(team.supervisor_name);
@@ -364,7 +436,50 @@ export default function RdoPage() {
         return emp?.name.toLowerCase().includes(q) || emp?.nickname?.toLowerCase().includes(q);
       });
     });
-  }, [visibleTeams, photosByKey, filterMode, selectedSupervisor, searchTerm, taskOverrides, employees]);
+  }, [visibleTeams, photosByKey, filterMode, selectedBlock, selectedSupervisor, searchTerm, taskOverrides, employees]);
+
+  const groupedByBlock = useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        key: string;
+        blockName: string;
+        hasBlock: boolean;
+        teams: DailyTeam[];
+        photographedCount: number;
+        totalPhotos: number;
+      }
+    >();
+
+    filteredTeams.forEach((team) => {
+      const blk = extractTeamBlock(team.location, taskOverrides[team.id] ?? team.task_description);
+      const hasBlock = Boolean(blk);
+      const key = hasBlock ? blk : "__SEM_BLOCO__";
+      const label = hasBlock ? blk : NO_BLOCK_LABEL;
+
+      if (!map.has(key)) {
+        map.set(key, {
+          key,
+          blockName: label,
+          hasBlock,
+          teams: [],
+          photographedCount: 0,
+          totalPhotos: 0,
+        });
+      }
+
+      const grp = map.get(key)!;
+      grp.teams.push(team);
+
+      const photoCount = photosByKey[getTeamPhotoKey(team)]?.length || 0;
+      if (photoCount > 0) {
+        grp.photographedCount++;
+        grp.totalPhotos += photoCount;
+      }
+    });
+
+    return Array.from(map.values()).sort((a, b) => compareBlockNames(a.blockName, b.blockName));
+  }, [filteredTeams, photosByKey, taskOverrides]);
 
   const groupedBySupervisor = useMemo(() => {
     const map = new Map<
@@ -486,30 +601,53 @@ export default function RdoPage() {
     setTimeout(() => setSuccessBanner(null), 4000);
   };
 
-  // Optional: Save edited task directly to the team so it stays updated
+  // Optional: Save edited task or quick block directly to the team so it stays updated
   const handleSaveTaskOverrideToTeam = async (team: DailyTeam, newTask: string) => {
     if (newTask.trim() !== (team.task_description || "").trim()) {
       await updateTeam(team.id, { task_description: newTask.trim() });
     }
   };
 
+  const handleQuickAssignBlock = async (team: DailyTeam, blockLabel: string) => {
+    const currentBlock = extractTeamBlock(team.location, taskOverrides[team.id] ?? team.task_description);
+    if (currentBlock === blockLabel && (team.location || "").trim() === blockLabel) return;
+    await updateTeam(team.id, { location: blockLabel });
+  };
+
   // Main Action: BAIXAR RELATÓRIO DE HOJE (PDF) & Auto-Clear Temporary Photos
   const handleDownloadRdoPdf = async () => {
     const sections: RdoTeamSection[] = [];
 
-    const orderedTeams = groupBySupervisor
-      ? [...visibleTeams].sort((a, b) => {
-          const supA = formatShortCommandName(a.supervisor_name);
-          const supB = formatShortCommandName(b.supervisor_name);
-          if (supA && !supB) return -1;
-          if (!supA && supB) return 1;
-          const cmp = supA.localeCompare(supB, "pt-BR");
-          return cmp !== 0 ? cmp : a.name.localeCompare(b.name, "pt-BR");
-        })
-      : visibleTeams;
+    const orderedTeams = [...visibleTeams].sort((a, b) => {
+      const photosA = (photosByKey[getTeamPhotoKey(a)] || []).length;
+      const photosB = (photosByKey[getTeamPhotoKey(b)] || []).length;
+
+      if (pdfOrderMode === "bloco") {
+        const blkA = extractTeamBlock(a.location, taskOverrides[a.id] ?? a.task_description) || NO_BLOCK_LABEL;
+        const blkB = extractTeamBlock(b.location, taskOverrides[b.id] ?? b.task_description) || NO_BLOCK_LABEL;
+        const cmpBlk = compareBlockNames(blkA, blkB);
+        if (cmpBlk !== 0) return cmpBlk;
+        // Dentro do mesmo bloco: equipes com foto primeiro, depois ordem alfabética
+        if (photosA > 0 && photosB === 0) return -1;
+        if (photosA === 0 && photosB > 0) return 1;
+        return a.name.localeCompare(b.name, "pt-BR");
+      }
+
+      const supA = formatShortCommandName(a.supervisor_name);
+      const supB = formatShortCommandName(b.supervisor_name);
+      if (supA && !supB) return -1;
+      if (!supA && supB) return 1;
+      const cmp = supA.localeCompare(supB, "pt-BR");
+      if (cmp !== 0) return cmp;
+      if (photosA > 0 && photosB === 0) return -1;
+      if (photosA === 0 && photosB > 0) return 1;
+      return a.name.localeCompare(b.name, "pt-BR");
+    });
 
     orderedTeams.forEach((team) => {
-      const tPhotos = photosByKey[getTeamPhotoKey(team)] || [];
+      const tPhotos = [...(photosByKey[getTeamPhotoKey(team)] || [])].sort(
+        (p1, p2) => (p1.createdAt || 0) - (p2.createdAt || 0)
+      );
       if (!includeTeamsWithoutPhotos && tPhotos.length === 0) return;
 
       const membersText = team.employee_ids
@@ -526,20 +664,29 @@ export default function RdoPage() {
       if (shortEng) commandParts.push(shortEng);
       if (shortSup) commandParts.push(shortSup);
 
+      const blockGroup =
+        extractTeamBlock(team.location, taskOverrides[team.id] ?? team.task_description) ||
+        NO_BLOCK_LABEL;
+      const supervisorGroup = shortSup || "Sem Encarregado Definido";
+
       sections.push({
         id: team.id,
         name: team.name,
         membersText,
         commandText: commandParts.join(" -> "),
-        supervisorGroup: shortSup || "Sem Encarregado Definido",
-        location: team.location || "",
+        supervisorGroup,
+        blockGroup,
+        groupLabel: pdfOrderMode === "bloco" ? blockGroup : supervisorGroup,
+        location: team.location || (blockGroup !== NO_BLOCK_LABEL ? blockGroup : ""),
         taskDescription: taskOverrides[team.id] ?? team.task_description ?? "",
         statusLabel: STATUS_LABELS[team.status] || "Em Andamento",
         photos: tPhotos,
       });
     });
 
-    const generalPhotos = photosByKey[GENERAL_KEY] || [];
+    const generalPhotos = [...(photosByKey[GENERAL_KEY] || [])].sort(
+      (p1, p2) => (p1.createdAt || 0) - (p2.createdAt || 0)
+    );
     if (generalPhotos.length > 0) {
       sections.push({
         id: GENERAL_KEY,
@@ -547,6 +694,8 @@ export default function RdoPage() {
         membersText: "",
         commandText: "",
         supervisorGroup: "Registros Gerais da Obra",
+        blockGroup: "Registros Gerais da Obra",
+        groupLabel: "Registros Gerais da Obra",
         location: worksiteName || "Canteiro Geral",
         taskDescription: "Acompanhamento geral da obra, entregas e vistorias",
         statusLabel: "Registro Geral",
@@ -570,7 +719,8 @@ export default function RdoPage() {
         reporterName,
         worksiteName,
         generalNotes,
-        groupBySupervisor,
+        groupMode: pdfOrderMode,
+        groupBySupervisor: pdfOrderMode === "encarregado",
         manpower,
         absences: absentEmployees,
         sections,
@@ -727,20 +877,46 @@ export default function RdoPage() {
             </div>
           </div>
 
-          {/* Serviço / Tarefa do Dia (Editável direto aqui se mudou hoje) */}
-          <div className="flex items-center gap-2">
-            <span className="text-[11px] font-semibold text-muted-foreground shrink-0">
-              Serviço de hoje:
-            </span>
-            <Input
-              value={currentTaskVal}
-              onChange={(e) =>
-                setTaskOverrides((prev) => ({ ...prev, [team.id]: e.target.value }))
-              }
-              onBlur={(e) => handleSaveTaskOverrideToTeam(team, e.target.value)}
-              placeholder="Descreva o serviço que a equipe está fazendo hoje..."
-              className="h-8 text-xs bg-muted/30"
-            />
+          {/* Serviço / Tarefa do Dia + Atalho Rápido de Bloco */}
+          <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+            <div className="flex items-center gap-1.5 shrink-0">
+              <span className="text-[11px] font-semibold text-muted-foreground">Bloco:</span>
+              {(["Bloco A", "Bloco B"] as const).map((blk) => {
+                const activeBlk = extractTeamBlock(team.location, currentTaskVal) === blk;
+                return (
+                  <button
+                    key={blk}
+                    type="button"
+                    onClick={() => handleQuickAssignBlock(team, blk)}
+                    className={`h-7 px-2 rounded-md border text-[11px] font-bold transition-all cursor-pointer ${
+                      activeBlk
+                        ? blk === "Bloco A"
+                          ? "bg-blue-600 text-white border-blue-700 shadow-xs"
+                          : "bg-teal-600 text-white border-teal-700 shadow-xs"
+                        : "bg-background text-muted-foreground hover:bg-muted"
+                    }`}
+                    title={`Definir frente desta equipe como ${blk}`}
+                  >
+                    {blk}
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="flex items-center gap-2 flex-1">
+              <span className="text-[11px] font-semibold text-muted-foreground shrink-0">
+                Serviço:
+              </span>
+              <Input
+                value={currentTaskVal}
+                onChange={(e) =>
+                  setTaskOverrides((prev) => ({ ...prev, [team.id]: e.target.value }))
+                }
+                onBlur={(e) => handleSaveTaskOverrideToTeam(team, e.target.value)}
+                placeholder="Descreva o serviço que a equipe está fazendo hoje..."
+                className="h-8 text-xs bg-muted/30"
+              />
+            </div>
           </div>
         </CardHeader>
 
@@ -1145,18 +1321,48 @@ export default function RdoPage() {
               ))}
             </div>
 
-            <Button
-              variant={groupBySupervisor ? "default" : "outline"}
-              size="sm"
-              onClick={toggleGroupBySupervisor}
-              className={`h-8 text-xs gap-1.5 font-semibold ${
-                groupBySupervisor ? "bg-primary text-primary-foreground shadow-xs" : ""
-              }`}
-              title="Agrupar equipes e organizar o PDF por Encarregado"
+            <div className="flex rounded-lg border bg-muted/40 p-0.5 text-xs">
+              {(
+                [
+                  { key: "bloco", label: "Por Bloco", Icon: Building2 },
+                  { key: "encarregado", label: "Por Encarregado", Icon: UserCheck },
+                  { key: "lista", label: "Lista", Icon: Users },
+                ] as const
+              ).map(({ key, label, Icon }) => (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => changeGroupMode(key)}
+                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md font-semibold transition-all cursor-pointer ${
+                    groupMode === key
+                      ? "bg-primary text-primary-foreground shadow-xs"
+                      : "text-muted-foreground hover:text-foreground"
+                  }`}
+                >
+                  <Icon className="h-3.5 w-3.5" />
+                  {label}
+                </button>
+              ))}
+            </div>
+
+            <select
+              value={selectedBlock}
+              onChange={(e) => setSelectedBlock(e.target.value)}
+              aria-label="Filtrar por bloco"
+              className="h-8 px-2.5 rounded-md border border-input bg-background text-xs font-medium text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
             >
-              <UserCheck className="h-3.5 w-3.5" />
-              Por Encarregado
-            </Button>
+              <option value="TODOS">Todos Blocos</option>
+              {availableBlocks.list.map((blk) => (
+                <option key={blk.name} value={blk.name}>
+                  {blk.name} ({blk.count})
+                </option>
+              ))}
+              {availableBlocks.withoutBlock > 0 && (
+                <option value="__SEM_BLOCO__">
+                  Sem Bloco ({availableBlocks.withoutBlock})
+                </option>
+              )}
+            </select>
 
             {availableSupervisors.list.length > 0 && (
               <select
@@ -1224,6 +1430,7 @@ export default function RdoPage() {
             onClick={() => {
               setSearchTerm("");
               setFilterMode("todas");
+              setSelectedBlock("TODOS");
               setSelectedSupervisor("TODOS");
             }}
             className="text-xs mt-1"
@@ -1231,10 +1438,88 @@ export default function RdoPage() {
             Limpar Filtros
           </Button>
         </Card>
-      ) : groupBySupervisor ? (
+      ) : groupMode === "bloco" ? (
+        <div className="space-y-5">
+          {groupedByBlock.map((group) => {
+            const collapseKey = `blk_${group.key}`;
+            const isCollapsed = Boolean(collapsedGroups[collapseKey]);
+            const allDone = group.teams.length > 0 && group.photographedCount === group.teams.length;
+            const isBlocoA = group.blockName.toUpperCase() === "BLOCO A";
+            const isBlocoB = group.blockName.toUpperCase() === "BLOCO B";
+
+            return (
+              <div
+                key={group.key}
+                className="rounded-xl border bg-muted/15 overflow-hidden shadow-xs"
+              >
+                <button
+                  type="button"
+                  onClick={() => toggleGroupCollapse(collapseKey)}
+                  className={`w-full px-4 py-3 border-b flex items-center justify-between gap-3 text-left transition-colors cursor-pointer ${
+                    isBlocoA
+                      ? "bg-blue-50/80 hover:bg-blue-50 dark:bg-blue-950/40"
+                      : isBlocoB
+                        ? "bg-teal-50/80 hover:bg-teal-50 dark:bg-teal-950/40"
+                        : "bg-muted/40 hover:bg-muted/60"
+                  }`}
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <div
+                      className={`h-8 w-8 rounded-lg flex items-center justify-center shrink-0 ${
+                        isBlocoA
+                          ? "bg-blue-600 text-white"
+                          : isBlocoB
+                            ? "bg-teal-600 text-white"
+                            : "bg-slate-600 text-white"
+                      }`}
+                    >
+                      <Building2 className="h-4 w-4" />
+                    </div>
+                    <div className="min-w-0">
+                      <span className="font-bold text-sm text-foreground block truncate">
+                        {group.blockName}
+                      </span>
+                      <p className="text-[11px] text-muted-foreground">
+                        {group.teams.length} equipe{group.teams.length !== 1 ? "s" : ""} •{" "}
+                        {group.totalPhotos} foto{group.totalPhotos !== 1 ? "s" : ""} tirada
+                        {group.totalPhotos !== 1 ? "s" : ""}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-2 shrink-0">
+                    <Badge
+                      variant={allDone ? "default" : "outline"}
+                      className={
+                        allDone
+                          ? "bg-emerald-600 text-white text-[10px] py-0.5 px-2"
+                          : "bg-background text-foreground text-[10px] py-0.5 px-2"
+                      }
+                    >
+                      {group.photographedCount}/{group.teams.length} fotografadas
+                    </Badge>
+                    {isCollapsed ? (
+                      <ChevronRight className="h-4 w-4 text-muted-foreground" />
+                    ) : (
+                      <ChevronDown className="h-4 w-4 text-muted-foreground" />
+                    )}
+                  </div>
+                </button>
+
+                {!isCollapsed && (
+                  <div className="p-3 sm:p-4 space-y-3">
+                    {group.teams.map((team) => renderTeamCard(team))}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      ) : groupMode === "encarregado" ? (
         <div className="space-y-5">
           {groupedBySupervisor.map((group) => {
-            const isCollapsed = Boolean(collapsedSupervisors[group.key]);
+            const collapseKey = `sup_${group.key}`;
+            const isCollapsed = Boolean(collapsedGroups[collapseKey]);
             const allDone = group.teams.length > 0 && group.photographedCount === group.teams.length;
 
             return (
@@ -1244,7 +1529,7 @@ export default function RdoPage() {
               >
                 <button
                   type="button"
-                  onClick={() => toggleSupervisorCollapse(group.key)}
+                  onClick={() => toggleGroupCollapse(collapseKey)}
                   className="w-full px-4 py-3 bg-muted/40 hover:bg-muted/60 border-b flex items-center justify-between gap-3 text-left transition-colors cursor-pointer"
                 >
                   <div className="flex items-center gap-2.5 min-w-0">
@@ -1420,7 +1705,19 @@ export default function RdoPage() {
       {/* ── Barra Fixa Inferior: BAIXAR RELATÓRIO DE HOJE (PDF) ───────────── */}
       <div className="fixed bottom-16 md:bottom-0 left-0 md:left-64 right-0 z-30 bg-background/95 backdrop-blur border-t shadow-[0_-8px_20px_-10px_rgba(0,0,0,0.15)] px-4 py-3">
         <div className="max-w-6xl mx-auto flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-muted-foreground">
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[11px] text-muted-foreground">
+            <label className="inline-flex items-center gap-1.5 font-semibold text-foreground">
+              <span>Ordem no PDF:</span>
+              <select
+                value={pdfOrderMode}
+                onChange={(e) => changePdfOrderMode(e.target.value as "bloco" | "encarregado")}
+                className="h-7 px-2 rounded-md border border-input bg-background text-[11px] font-bold text-primary focus:outline-none focus:ring-1 focus:ring-ring cursor-pointer"
+              >
+                <option value="bloco">Por Bloco (A → B)</option>
+                <option value="encarregado">Por Encarregado</option>
+              </select>
+            </label>
+
             <label className="inline-flex items-center gap-1.5 cursor-pointer font-medium text-foreground">
               <input
                 type="checkbox"

@@ -9,6 +9,8 @@ export interface RdoTeamSection {
   membersText: string;
   commandText: string;
   supervisorGroup?: string;
+  blockGroup?: string;
+  groupLabel?: string;
   location: string;
   taskDescription: string;
   statusLabel: string;
@@ -33,6 +35,7 @@ export interface RdoPdfPayload {
   reporterName: string;
   worksiteName: string;
   generalNotes: string;
+  groupMode?: "bloco" | "encarregado" | "none";
   groupBySupervisor?: boolean;
   manpower: {
     totalActive: number;
@@ -186,35 +189,42 @@ export async function generateAndDownloadRdoPdf(payload: RdoPdfPayload): Promise
   const colW = (contentW - photoGap) / 2;
   const photoBoxH = 82; // altura ampliada de cada moldura fotográfica (mm)
   const singlePhotoW = 136; // largura ampliada quando a equipe tem apenas 1 foto
-  const singlePhotoH = 90;
+  const singlePhotoH = 88; // permite até 2 equipes completas com foto grande por página A4
 
-  let lastSupervisorGroup: string | null = null;
+  const activeGroupMode =
+    payload.groupMode || (payload.groupBySupervisor ? "encarregado" : "none");
+
+  let lastGroupBanner: string | null = null;
 
   for (let sIdx = 0; sIdx < payload.sections.length; sIdx++) {
     const sec = payload.sections[sIdx];
 
-    // Faixa separadora de Encarregado quando a organização por encarregado está ativa
-    if (payload.groupBySupervisor && sec.supervisorGroup && sec.supervisorGroup !== lastSupervisorGroup) {
-      lastSupervisorGroup = sec.supervisorGroup;
-      ensureSpace(24);
-      doc.setFillColor(30, 41, 59); // Slate-800
-      doc.roundedRect(margin, y, contentW, 7.5, 1.5, 1.5, "F");
-      doc.setFont("helvetica", "bold");
-      doc.setFontSize(8.5);
-      doc.setTextColor(255, 255, 255);
-      doc.text(`ENCARREGADO: ${sec.supervisorGroup.toUpperCase()}`, margin + 4, y + 5);
-      y += 9.5;
+    // Define o título da faixa separadora (Bloco A / Bloco B ou Encarregado)
+    let bannerTitle: string | null = null;
+    if (activeGroupMode === "bloco") {
+      const grp = (sec.groupLabel || sec.blockGroup || "").trim();
+      if (grp) bannerTitle = grp.toUpperCase();
+    } else if (activeGroupMode === "encarregado") {
+      const grp = (sec.groupLabel || sec.supervisorGroup || "").trim();
+      if (grp) {
+        bannerTitle =
+          grp === "Registros Gerais da Obra"
+            ? grp.toUpperCase()
+            : `ENCARREGADO: ${grp.toUpperCase()}`;
+      }
     }
 
-    // Prepara texto quebrado para saber a altura exata do cabeçalho da equipe
-    doc.setFont("helvetica", "normal");
+    // Prepara texto quebrado com a fonte exata para calcular altura real sem encostar na borda
+    doc.setFont("helvetica", "bold");
     doc.setFontSize(8.2);
     const taskLines = doc.splitTextToSize(
       `Serviço / Tarefa: ${sec.taskDescription || "Não especificado"}`,
-      contentW - 8
+      contentW - 10
     );
+    doc.setFont("helvetica", "normal");
+    doc.setFontSize(7.8);
     const memberLines = sec.membersText
-      ? doc.splitTextToSize(`Integrantes: ${sec.membersText}`, contentW - 8)
+      ? doc.splitTextToSize(`Integrantes: ${sec.membersText}`, contentW - 10)
       : [];
 
     const headerH =
@@ -223,10 +233,35 @@ export async function generateAndDownloadRdoPdf(payload: RdoPdfPayload): Promise
       memberLines.length * 3.8 +
       (sec.commandText || sec.location ? 4.5 : 0);
 
-    // Garante que o cabeçalho da equipe não fique órfão no fim da página
+    const needsGroupBanner = Boolean(bannerTitle && bannerTitle !== lastGroupBanner);
     const firstRowPhotoH = sec.photos.length === 1 ? singlePhotoH : photoBoxH;
-    const minBlockNeeded = headerH + (sec.photos.length > 0 ? firstRowPhotoH + 14 : 6);
+    const minBlockNeeded =
+      (needsGroupBanner ? 10 : 0) +
+      headerH +
+      (sec.photos.length > 0 ? firstRowPhotoH + 14 : 6);
     ensureSpace(minBlockNeeded);
+
+    // Faixa separadora (Bloco A / Bloco B / Encarregado)
+    if (needsGroupBanner && bannerTitle) {
+      lastGroupBanner = bannerTitle;
+      if (activeGroupMode === "bloco") {
+        if (bannerTitle.includes("BLOCO A")) {
+          doc.setFillColor(29, 78, 216); // Blue-700 para destacar Bloco A
+        } else if (bannerTitle.includes("BLOCO B")) {
+          doc.setFillColor(15, 118, 110); // Teal-700 para destacar Bloco B
+        } else {
+          doc.setFillColor(51, 65, 85); // Slate-700 para outras frentes / geral
+        }
+      } else {
+        doc.setFillColor(30, 41, 59); // Slate-800
+      }
+      doc.roundedRect(margin, y, contentW, 8, 1.5, 1.5, "F");
+      doc.setFont("helvetica", "bold");
+      doc.setFontSize(9);
+      doc.setTextColor(255, 255, 255);
+      doc.text(bannerTitle, margin + 4, y + 5.4);
+      y += 10;
+    }
 
     // Cabeçalho da Equipe
     doc.setFillColor(241, 245, 249);

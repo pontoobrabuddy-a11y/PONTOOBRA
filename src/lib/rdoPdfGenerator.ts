@@ -610,7 +610,7 @@ export async function generateAndDownloadRdoPdf(payload: RdoPdfPayload): Promise
   }
 
   const [yy, mm, dd] = payload.date.split("-");
-  const fileName = `RDO_Obra_${dd}-${mm}-${yy}.pdf`;
+  const fileName = `${dd}-${mm}-${yy}_RDO_N&J_HOUSE.pdf`;
   doc.save(fileName);
   return fileName;
 }

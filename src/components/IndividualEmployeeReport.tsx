@@ -535,6 +535,7 @@ export function IndividualEmployeeReport({
           <div><strong>Vínculo / Pagador:</strong> ${selectedEmp.employment_type || "—"} / ${selectedEmp.pagador || "—"}</div>
           <div><strong>Admissão:</strong> ${formatDateBr(selectedEmp.admission_date)} (${formatTenure(selectedEmp.admission_date)})</div>
           <div><strong>CPF:</strong> ${selectedEmp.cpf || "—"}</div>
+          ${selectedEmp.birth_date ? `<div><strong>Nascimento:</strong> ${formatDateBr(selectedEmp.birth_date)}</div>` : ""}
           <div><strong>Status:</strong> ${(selectedEmp.status || "ativo").toUpperCase()}</div>
         </div>
       </div>
@@ -856,6 +857,12 @@ export function IndividualEmployeeReport({
                   <span className="font-semibold text-foreground">Admissão:</span>{" "}
                   {formatDateBr(selectedEmp.admission_date)}
                 </div>
+                {selectedEmp.birth_date && (
+                  <div>
+                    <span className="font-semibold text-foreground">Nascimento:</span>{" "}
+                    {formatDateBr(selectedEmp.birth_date)}
+                  </div>
+                )}
                 <div>
                   <span className="font-semibold text-foreground">Tempo de Casa:</span>{" "}
                   {formatTenure(selectedEmp.admission_date)}

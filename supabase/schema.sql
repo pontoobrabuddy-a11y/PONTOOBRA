@@ -19,6 +19,7 @@ CREATE TABLE public.employees (
     name TEXT NOT NULL,
     cpf TEXT UNIQUE,
     phone TEXT,
+    birth_date DATE,
     role TEXT NOT NULL,
     admission_date DATE NOT NULL,
     status public.employee_status DEFAULT 'ativo' NOT NULL,

@@ -30,6 +30,7 @@ export interface Employee {
   salary_family?: boolean;
   recebe_vr?: boolean;
   photo_url?: string | null;
+  birth_date?: string | null;
 }
 
 export type Status = "presence" | "absence" | "justified_absence" | "half_presence" | "suspension" | "holiday" | null;
@@ -42,6 +43,35 @@ export interface AttendanceRecord {
 
 const DSR_TAG = "[DSR]";
 const HOLIDAY_TAG = "[FERIADO]";
+const BIRTH_DATE_CACHE_KEY = "ponto_emp_birth_dates_v1";
+
+function getBirthDateCache(): Record<string, string | null> {
+  if (typeof window === "undefined") return {};
+  try {
+    const raw = localStorage.getItem(BIRTH_DATE_CACHE_KEY);
+    return raw ? JSON.parse(raw) : {};
+  } catch {
+    return {};
+  }
+}
+
+function setBirthDateCacheEntry(empId: string, birthDate?: string | null) {
+  if (typeof window === "undefined") return;
+  try {
+    const cache = getBirthDateCache();
+    if (birthDate) {
+      cache[empId] = birthDate;
+    } else {
+      delete cache[empId];
+    }
+    localStorage.setItem(BIRTH_DATE_CACHE_KEY, JSON.stringify(cache));
+  } catch {}
+}
+
+function isMissingBirthDateColumnError(error: any): boolean {
+  const msg = `${error?.message || ""} ${error?.details || ""} ${error?.hint || ""}`.toLowerCase();
+  return msg.includes("birth_date") && (error?.code === "PGRST204" || error?.code === "42703" || msg.includes("column"));
+}
 
 export function parseAttendanceObservation(rawObs?: string | null, rawDsr?: boolean): {
   observation?: string;
@@ -279,8 +309,14 @@ export const useStore = create<AppState>()((set, get) => ({
       });
     }
 
+    const birthCache = getBirthDateCache();
+    const mergedEmployees = (empData || []).map((e: Employee) => ({
+      ...e,
+      birth_date: e.birth_date || birthCache[e.id] || null,
+    }));
+
     set({
-      employees: empData || [],
+      employees: mergedEmployees,
       attendance: attendanceRecord,
       isLoading: false
     });
@@ -289,10 +325,26 @@ export const useStore = create<AppState>()((set, get) => ({
   addEmployee: async (emp) => {
     const { data, error } = await supabase.from('employees').insert([emp]).select().single();
     if (error) {
+      if (isMissingBirthDateColumnError(error) && 'birth_date' in emp) {
+        const { birth_date, ...rest } = emp;
+        const fallback = await supabase.from('employees').insert([rest]).select().single();
+        if (fallback.error) {
+          console.error("Error adding employee:", fallback.error);
+          return;
+        }
+        if (fallback.data) {
+          if (birth_date) setBirthDateCacheEntry(fallback.data.id, birth_date);
+          set((state) => ({
+            employees: [...state.employees, { ...fallback.data, birth_date: birth_date || null }]
+          }));
+        }
+        return;
+      }
       console.error("Error adding employee:", error);
       return;
     }
     if (data) {
+      if (emp.birth_date !== undefined) setBirthDateCacheEntry(data.id, emp.birth_date);
       set((state) => ({ employees: [...state.employees, data] }));
     }
   },
@@ -300,9 +352,25 @@ export const useStore = create<AppState>()((set, get) => ({
   updateEmployee: async (id, data) => {
     const { error } = await supabase.from('employees').update(data).eq('id', id);
     if (error) {
+      if (isMissingBirthDateColumnError(error) && 'birth_date' in data) {
+        const { birth_date, ...rest } = data;
+        setBirthDateCacheEntry(id, birth_date);
+        if (Object.keys(rest).length > 0) {
+          const fallback = await supabase.from('employees').update(rest).eq('id', id);
+          if (fallback.error) {
+            console.error("Error updating employee:", fallback.error);
+            return;
+          }
+        }
+        set((state) => ({
+          employees: state.employees.map(e => e.id === id ? { ...e, ...data } : e)
+        }));
+        return;
+      }
       console.error("Error updating employee:", error);
       return;
     }
+    if ('birth_date' in data) setBirthDateCacheEntry(id, data.birth_date);
     set((state) => ({
       employees: state.employees.map(e => e.id === id ? { ...e, ...data } : e)
     }));

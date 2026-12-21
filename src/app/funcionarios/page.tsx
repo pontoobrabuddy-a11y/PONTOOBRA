@@ -38,10 +38,32 @@ function formatCpfCnpj(value: string): string {
   }
 }
 
-function formatDate(dateStr: string | undefined): string {
+function formatDate(dateStr: string | null | undefined): string {
   if (!dateStr) return "-";
-  const d = new Date(dateStr + "T00:00:00");
+  const d = new Date(dateStr.slice(0, 10) + "T00:00:00");
   return d.toLocaleDateString("pt-BR");
+}
+
+function calcAge(birthDate?: string | null): number | null {
+  if (!birthDate) return null;
+  const parts = birthDate.slice(0, 10).split("-").map(Number);
+  if (parts.length !== 3 || parts.some(isNaN)) return null;
+  const [y, m, d] = parts;
+  const today = new Date();
+  let age = today.getFullYear() - y;
+  const monthDiff = today.getMonth() + 1 - m;
+  if (monthDiff < 0 || (monthDiff === 0 && today.getDate() < d)) {
+    age--;
+  }
+  return age >= 0 && age <= 120 ? age : null;
+}
+
+function isBirthdayToday(birthDate?: string | null): boolean {
+  if (!birthDate) return false;
+  const parts = birthDate.slice(0, 10).split("-").map(Number);
+  if (parts.length !== 3 || parts.some(isNaN)) return false;
+  const today = new Date();
+  return today.getMonth() + 1 === parts[1] && today.getDate() === parts[2];
 }
 
 function addDays(dateStr: string, days: number): string {
@@ -102,6 +124,7 @@ type FormState = {
   nickname: string;
   cpf: string;
   phone: string;
+  birth_date: string;
   role: string;
   team: string;
   admission_date: string;
@@ -126,6 +149,7 @@ const defaultForm: FormState = {
   nickname: "",
   cpf: "",
   phone: "",
+  birth_date: "",
   role: "",
   team: "Geral",
   admission_date: "",
@@ -340,6 +364,7 @@ export default function FuncionariosPage() {
       nickname: emp.nickname || "",
       cpf: emp.cpf || "",
       phone: emp.phone || "",
+      birth_date: emp.birth_date ? emp.birth_date.slice(0, 10) : "",
       role: emp.role || "",
       team: emp.team || "",
       admission_date: emp.admission_date ? emp.admission_date.slice(0, 10) : "",
@@ -378,6 +403,7 @@ export default function FuncionariosPage() {
       nickname: formData.nickname || undefined,
       cpf: formData.cpf || "",
       phone: formData.phone || "",
+      birth_date: formData.birth_date || null,
       role: formData.role,
       team: formData.team || "Geral",
       admission_date: formData.admission_date || "",
@@ -585,7 +611,7 @@ export default function FuncionariosPage() {
 Prezados,
 
 Solicitamos a admissão do(a) Sr(a). ${emp.name}
-Cargo: ${emp.role || ""}
+${emp.birth_date ? `Data de Nascimento: ${formatDate(emp.birth_date)}\n` : ""}Cargo: ${emp.role || ""}
 Data de Admissão: ${formatDate(emp.admission_date)}
 Salário: ${formatCurrency(emp.salary)}
 Tipo de Contrato: ${emp.employment_type || ""}
@@ -670,8 +696,26 @@ ${signature}`;
             )}
           </div>
           <div>
-            <p className="font-medium">{emp.name}</p>
-            {emp.nickname && <p className="text-xs text-muted-foreground">{emp.nickname}</p>}
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <p className="font-medium">{emp.name}</p>
+              {isBirthdayToday(emp.birth_date) && (
+                <Badge className="bg-pink-100 text-pink-700 border-pink-200 dark:bg-pink-950 dark:text-pink-300 text-[10px] py-0 px-1.5">
+                  🎂 Aniversariante
+                </Badge>
+              )}
+            </div>
+            {(emp.nickname || emp.birth_date) && (
+              <p className="text-xs text-muted-foreground">
+                {[
+                  emp.nickname,
+                  emp.birth_date
+                    ? `Nasc.: ${formatDate(emp.birth_date)}${calcAge(emp.birth_date) !== null ? ` (${calcAge(emp.birth_date)} anos)` : ""}`
+                    : null,
+                ]
+                  .filter(Boolean)
+                  .join(" • ")}
+              </p>
+            )}
           </div>
         </div>
       </TableCell>
@@ -1009,6 +1053,23 @@ ${signature}`;
                     value={formData.phone}
                     onChange={(e) => setFormData({ ...formData, phone: e.target.value })}
                   />
+                </div>
+                {/* Data de Nascimento */}
+                <div className="grid grid-cols-4 items-center gap-4">
+                  <Label className="text-right text-sm">Nascimento</Label>
+                  <div className="col-span-3 flex items-center gap-2">
+                    <Input
+                      type="date"
+                      className="flex-1"
+                      value={formData.birth_date}
+                      onChange={(e) => setFormData({ ...formData, birth_date: e.target.value })}
+                    />
+                    {calcAge(formData.birth_date) !== null && (
+                      <Badge variant="secondary" className="shrink-0 text-xs font-semibold">
+                        {calcAge(formData.birth_date)} anos
+                      </Badge>
+                    )}
+                  </div>
                 </div>
                 {/* Cargo */}
                 <div className="grid grid-cols-4 items-start gap-4">
